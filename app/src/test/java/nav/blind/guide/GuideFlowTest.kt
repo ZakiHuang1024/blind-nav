@@ -1,0 +1,408 @@
+package nav.blind.guide
+
+import nav.blind.decision.Announcement
+import nav.blind.decision.Band
+import nav.blind.decision.Severity
+import nav.blind.decision.Vibrate
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+class GuideFlowTest {
+
+    @Test
+    fun confirm_onlyAcceptsTheFourAnswers() {
+        assertEquals(Confirm.YES, Heard.confirm("对"))
+        assertEquals(Confirm.NO, Heard.confirm("不对"))
+        assertEquals(Confirm.SWITCH, Heard.confirm("换一个"))
+        assertEquals(Confirm.CANCEL, Heard.confirm("取消"))
+        assertEquals(Confirm.UNCLEAR, Heard.confirm("也许吧"))
+    }
+
+    @Test
+    fun vaguePlace_isRejected_specificName_isKept() {
+        assertTrue(Heard.destinationOf("去前面那个超市") is Dest.Vague)
+        assertEquals("沃尔玛", (Heard.destinationOf("去前面那个沃尔玛") as Dest.Query).text)
+        assertEquals("家", (Heard.destinationOf("去我家") as Dest.Alias).name)
+    }
+
+    @Test
+    fun modelReply_keepsAPlace_andDoesNotInventOne() {
+        val station = PlaceReply.parse("""{"kind":"query","name":"地铁站","nearest":true}""") as Dest.Query
+        assertEquals("地铁站", station.text)
+        assertTrue(station.nearest)
+        assertTrue(PlaceReply.parse("好的\n{\"kind\":\"vague\"}") is Dest.Vague)
+        assertTrue(PlaceReply.parse("我猜是沃尔玛") == null)
+        assertEquals("家", (PlaceReply.parse("""{"kind":"alias","name":"家"}""") as Dest.Alias).name)
+        assertTrue(LlmPrompt.SYSTEM.contains("全程靠听"))
+        assertTrue(LlmPrompt.SYSTEM.contains("左/右/直行"))
+        assertTrue(LlmPrompt.SYSTEM.contains("没查到"))
+        assertTrue(LlmPrompt.SYSTEM.contains("DecisionEngine"))
+        val told = LlmPrompt.userMessage("去最近的地铁站", "杭州市", LatLng(30.27, 120.15))
+        assertTrue(told.contains("杭州市"))
+        assertTrue(told.contains("30.27000"))
+        assertTrue(told.contains("120.15000"))
+        assertTrue(told.contains("去最近的地铁站"))
+    }
+
+    @Test
+    fun nearestStation_keepsTheCloserOne() {
+        val io = FakeIo()
+        io.places = listOf(
+            Place("地铁站甲", "远路", LatLng(40.2, 116.4)),
+            Place("地铁站乙", "近路", LatLng(39.901, 116.401))
+        )
+        io.scripted = Dest.Query("地铁站", nearest = true)
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        session.onHeard("去最近的地铁站")
+        assertTrue(io.said.last().contains("地铁站乙"))
+        assertFalse(io.said.any { it.contains("说一或二") })
+    }
+
+    @Test
+    fun vagueReply_asksForARealName() {
+        val io = FakeIo()
+        io.scripted = Dest.Vague
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        session.onHeard("去前面那个超市")
+        assertTrue(io.said.last().contains("具体名字"))
+    }
+
+    @Test
+    fun askingWhere_sendsTheGpsFix() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.onLocation(30.27, 120.15, 8f)
+        session.onHeard("沃尔玛")
+        assertEquals(30.27, io.heardWgs!!.lat, 0.0001)
+        assertEquals(120.15, io.heardWgs!!.lng, 0.0001)
+    }
+
+    @Test
+    fun safetySpeech_doesNotAskTheModel() {
+        val io = FakeIo()
+        val session = walking(io)
+        val before = io.understandCalls
+        session.onSafety(Announcement("前方 2 米 有人", 1, Vibrate.LONG, io.time))
+        assertEquals(before, io.understandCalls)
+    }
+
+    @Test
+    fun distanceSpeech_usesKilometersAboveOne() {
+        assertEquals("800 米", SpeechText.distance(800))
+        assertEquals("1.2 公里", SpeechText.distance(1200))
+        assertEquals("前方 3 米左右 有车", SpeechText.soften("前方 3 米 有车"))
+        assertEquals("前方 不到 1 米 有人", SpeechText.soften("前方 不到 1 米 有人"))
+    }
+
+    @Test
+    fun wgs84NearTiananmen_landsNearBaidu() {
+        val bd = Coord.wgs84ToBd09(39.9087, 116.3975)
+        assertTrue(abs(bd.lat - 39.915) < 0.02)
+        assertTrue(abs(bd.lng - 116.404) < 0.02)
+    }
+
+    @Test
+    fun startup_asksWhereToGo_thenConfirms_thenOverview() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        session.onHeard("沃尔玛")
+        assertTrue(io.said.last().contains("对吗"))
+        assertTrue(io.said.last().contains("沃尔玛"))
+        session.onHeard("对")
+        assertTrue(io.said.last().contains("全程"))
+        assertTrue(io.said.last().contains("左转"))
+    }
+
+    @Test
+    fun wrongAnswer_asksAgain_withoutRestarting() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        session.onHeard("沃尔玛")
+        session.onHeard("不对")
+        assertTrue(io.said.last().contains("你要去哪里"))
+    }
+
+    @Test
+    fun threeMisses_fallBackToFreeExplore() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.onListenFailed()
+        session.onListenFailed()
+        session.onListenFailed()
+        assertTrue(io.said.last().contains("自由探索"))
+    }
+
+    @Test
+    fun nearObstacle_interruptsAndSaysStop() {
+        val io = FakeIo()
+        val session = walking(io)
+        session.onSafety(Announcement("前方 不到 1 米 有人", 1, Vibrate.LONG, io.time))
+        assertTrue(io.said.last().contains("停一下"))
+        assertTrue(io.interrupts.last())
+    }
+
+    @Test
+    fun fiveMeterObstacle_isRoughAndDoesNotSayStop() {
+        val io = FakeIo()
+        val session = walking(io)
+        session.onSpeechFinished()
+        session.onSafety(Announcement("前方 3 米 有车", 1, Vibrate.SHORT, io.time))
+        assertTrue(io.said.last().contains("3 米左右"))
+        assertFalse(io.said.last().contains("停一下"))
+    }
+
+    @Test
+    fun waitingAtLight_ignoresCars_butSpeaksTheLight() {
+        val io = FakeIo()
+        io.crossing = true
+        val session = walking(io)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        session.onSpeechFinished()
+        assertTrue(io.said.last().contains("路线提示"))
+        assertTrue(io.said.last().contains("自行确认"))
+        assertFalse(io.said.last().contains("前方是斑马线"))
+        val before = io.said.size
+        session.onSafety(Announcement("前方 3 米 有车", 1, Vibrate.SHORT, io.time))
+        assertEquals(before, io.said.size)
+        session.onSafety(Announcement("红灯，停", 2, Vibrate.DOUBLE, io.time))
+        assertTrue(io.said.last().contains("红灯"))
+    }
+
+    @Test
+    fun offRouteForEightSeconds_reroutesOnce() {
+        val io = FakeIo()
+        val session = walking(io)
+        val start = LatLng(39.9, 116.4)
+        session.onBd(start, 8f)
+        io.time += 1_000
+        session.onBd(LatLng(start.lat + 0.0005, start.lng), 8f)
+        io.time += 9_000
+        session.onBd(LatLng(start.lat + 0.0005, start.lng), 8f)
+        assertTrue(io.said.any { it.contains("走偏了") })
+    }
+
+    @Test
+    fun newObstacle_cutsTheSentenceAlreadySpeaking() {
+        val io = FakeIo()
+        val session = walking(io)
+        session.onSpeechFinished()
+        session.onSafety(Announcement("前方 3 米 有椅子", 1, Vibrate.SHORT, io.time))
+        io.time += 2500
+        session.onSafety(Announcement("前方 2 米 有人", 1, Vibrate.LONG, io.time))
+        assertTrue(io.interrupts.last())
+        assertTrue(io.said.last().contains("人"))
+        assertEquals(1, io.said.count { it.contains("人") })
+    }
+
+    @Test
+    fun waitingAtLight_nearObstacleStillSpeaks_andLightFollows() {
+        val io = FakeIo()
+        io.crossing = true
+        val session = walking(io)
+        session.onBd(LatLng(39.9, 116.4), 8f)          // 进入 WAIT
+        session.onSpeechFinished()
+        assertEquals(TravelMode.WAIT, session.travelMode)
+
+        // P0-2：等红灯时 2 米内有障碍，必须报（原来是全丢）
+        session.onSafety(
+            Announcement(
+                "前方 2 米 有人", 1, Vibrate.LONG, io.time,
+                eventId = "obstacle:person", severity = Severity.EMERGENCY, band = Band.NEAR
+            )
+        )
+        assertTrue(io.said.last().contains("人"))
+        assertTrue(io.said.last().contains("停一下"))
+
+        // 红灯随后仍然要报出来（等这句紧急话念完）
+        session.onSafety(
+            Announcement(
+                "看到红灯，先停", 2, Vibrate.DOUBLE, io.time + 300,
+                eventId = "light:RED", severity = Severity.CRITICAL, band = Band.NONE
+            )
+        )
+        session.onSpeechFinished()
+        assertTrue(io.said.last().contains("红灯"))
+    }
+
+    @Test
+    fun stopWord_comesFirst() {
+        val io = FakeIo()
+        val session = walking(io)
+        session.onSafety(
+            Announcement(
+                "前方 不到 1 米 有人", 1, Vibrate.LONG, io.time,
+                eventId = "obstacle:person", severity = Severity.EMERGENCY, band = Band.NEAR
+            )
+        )
+        assertTrue(io.said.last().startsWith("停一下"))
+    }
+
+    @Test
+    fun light_neverCutsEmergency_butEmergencyCutsLight() {
+        val io = FakeIo()
+        val session = walking(io)
+        session.onSpeechFinished()
+
+        // 灯先念
+        session.onSafety(
+            Announcement(
+                "看到绿灯，先确认是面前的人行灯", 2, Vibrate.SHORT, io.time,
+                eventId = "light:GREEN", severity = Severity.NOTICE, band = Band.NONE
+            )
+        )
+        val beforeEmergency = io.said.size
+        session.onSafety(
+            Announcement(
+                "前方 1 米 有人", 1, Vibrate.LONG, io.time + 100,
+                eventId = "obstacle:person", severity = Severity.EMERGENCY, band = Band.NEAR
+            )
+        )
+        assertTrue(io.interrupts.last())                       // 紧急截断灯
+        assertTrue(io.said.size > beforeEmergency)
+
+        // 反过来：紧急在念，灯不能截断它（只能说不了，进队列）
+        val before = io.said.size
+        session.onSafety(
+            Announcement(
+                "看到红灯，先停", 2, Vibrate.DOUBLE, io.time + 200,
+                eventId = "light:RED", severity = Severity.CRITICAL, band = Band.NONE
+            )
+        )
+        assertEquals(before, io.said.size)
+        assertTrue(io.said.last().contains("人"))
+    }
+
+    @Test
+    fun greenLight_doesNotAutoCross_userMustSayContinue() {
+        val io = FakeIo()
+        io.crossing = true
+        val session = walking(io)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        assertEquals(TravelMode.WAIT, session.travelMode)
+
+        session.onSafety(
+            Announcement(
+                "看到绿灯，先确认是面前的人行灯", 2, Vibrate.SHORT, io.time,
+                eventId = "light:GREEN", severity = Severity.NOTICE, band = Band.NONE
+            )
+        )
+        assertEquals(TravelMode.WAIT, session.travelMode)   // P0-1：绿灯不自动放行
+
+        session.onHeard("继续走")
+        assertEquals(TravelMode.CROSS, session.travelMode)  // 用户确认才过街
+    }
+
+    @Test
+    fun visionMissing_neverSaysProtectionIsOn() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+        session.start("模型没装好，障碍检测开不了", false, false)
+        assertTrue(io.said.last().contains("用盲杖探路"))
+        assertFalse(io.said.last().contains("照常报"))
+    }
+
+    @Test
+    fun expiredQueuedEmergency_isDropped() {
+        val io = FakeIo()
+        val session = walking(io)
+        session.onSafety(
+            Announcement(
+                "前方 1 米 有人", 1, Vibrate.LONG, io.time,
+                eventId = "obstacle:person", severity = Severity.EMERGENCY, band = Band.NEAR,
+                validUntilMs = io.time + 1_000
+            )
+        )
+        val firstCount = io.said.size
+        // 第二件紧急事排队，但 2 秒后才轮到它，已经过期
+        session.onSafety(
+            Announcement(
+                "左前方 1 米 有车", 1, Vibrate.LONG, io.time,
+                eventId = "obstacle:car", severity = Severity.EMERGENCY, band = Band.NEAR,
+                validUntilMs = io.time + 1_000
+            )
+        )
+        io.time += 2_000
+        session.onSpeechFinished()
+        assertEquals(firstCount, io.said.size)
+    }
+
+    private fun walking(io: FakeIo): GuideSession {
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        session.onHeard("沃尔玛")
+        session.onHeard("对")
+        return session
+    }
+}
+
+private class MapMemory : GuideMemory {
+    private val favorites = HashMap<String, Place>()
+    private var trip: Place? = null
+    override fun getFavorite(alias: String): Place? = favorites[alias]
+    override fun putFavorite(alias: String, place: Place) { favorites[alias] = place }
+    override fun getUnfinished(): Place? = trip
+    override fun setUnfinished(place: Place?) { trip = place }
+}
+
+private class FakeIo : GuideIo {
+    val said = ArrayList<String>()
+    val interrupts = ArrayList<Boolean>()
+    var time = 10_000L
+    var network = true
+    var crossing = false
+    var places = listOf(Place("沃尔玛", "中山路 1 号", LatLng(39.91, 116.41)))
+    var scripted: Dest? = null
+    var understandCalls = 0
+    var heardWgs: LatLng? = null
+
+    override fun understand(utterance: String, wgs: LatLng?, bd: LatLng?, done: (Dest) -> Unit) {
+        understandCalls++
+        heardWgs = wgs
+        done(scripted ?: Heard.destinationOf(utterance))
+    }
+
+    override fun speak(text: String, vibrate: Vibrate, interrupt: Boolean) {
+        said += text
+        interrupts += interrupt
+    }
+
+    override fun listen() = Unit
+    override fun stopListen() = Unit
+    override fun hasNetwork(): Boolean = network
+    override fun now(): Long = time
+
+    override fun search(query: String, near: LatLng, done: (SearchOutcome) -> Unit) {
+        done(if (places.isEmpty()) SearchOutcome.NotFound else SearchOutcome.Found(places))
+    }
+
+    override fun route(from: LatLng, to: LatLng, done: (RouteOutcome) -> Unit) {
+        val end = if (crossing) LatLng(from.lat + 0.0003, from.lng) else LatLng(from.lat, from.lng + 0.01)
+        val step = RouteStep(
+            instruction = if (crossing) "过马路" else "走800米，然后左转",
+            distanceM = if (crossing) 40 else 800,
+            start = from,
+            end = end,
+            path = listOf(from, end),
+            crossing = crossing
+        )
+        val meters = if (crossing) 40 else 1200
+        done(RouteOutcome.Ok(WalkingRoute(meters, 18 * 60, listOf(step), end)))
+    }
+
+    override fun schedule(delayMs: Long, block: () -> Unit) = Unit
+    override fun finish() = Unit
+}

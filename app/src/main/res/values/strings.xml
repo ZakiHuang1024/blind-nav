@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">盲人导航</string>
+    <string name="start_nav">开始导航</string>
+    <string name="stop_nav">停止导航</string>
+    <string name="hide_boxes">隐藏检测框</string>
+    <string name="show_boxes">显示检测框</string>
+    <string name="permission_needed">需要相机、定位和麦克风权限才能导航</string>
+    <string name="notification_channel_name">导航服务</string>
+    <string name="notification_title">盲人导航运行中</string>
+    <string name="notification_text">正在问路，并检测前方障碍</string>
+    <string name="stop_speech">停止播报</string>
+    <string name="repeat_last">重复上一条</string>
+    <string name="settings">设置</string>
+    <string name="go">前往</string>
+    <string name="dest_hint">你要去哪里？</string>
+    <string name="dest_field">目的地输入框</string>
+    <string name="settings_body">语音为主。滑到按钮上会念出名字，双击就执行。点空白处可以停播报；读屏开着时，点空白处交给读屏。</string>
+    <string name="close_settings">关闭设置</string>
+    <string name="nav_box_title">导航</string>
+    <string name="qa_title">问问阿珍</string>
+    <string name="qa_hint">导航中说\n阿珍阿珍 随时提问</string>
+    <string name="qa_card">问问阿珍，点按对着画面问</string>
+    <string name="qa_look_hint">对着画面，点一下再问</string>
+    <string name="qa_mic">点一下，对着画面问</string>
+    <string name="qa_need_camera">需要相机才能对着看</string>
+    <string name="mic_dest">说出要去哪里</string>
+    <string name="end_nav">结束导航</string>
+    <string name="wide_lens">广角镜头</string>
+    <string name="chat_hello">说一句出行的事。完整问答以后再补。</string>
+    <string name="chat_input">要问的话</string>
+    <string name="chat_send">发送</string>
+    <string name="chat_back">返回</string>
+    <string name="explore_title">看看周围（离线）</string>
+    <string name="describe_scene">听听眼前有什么</string>
+    <string name="end_explore">结束识别</string>
+    <string name="explore_hint">将后置镜头朝前。近处障碍会提醒，台阶和落差可能漏报，请配合盲杖等出行辅助工具。</string>
+</resources>

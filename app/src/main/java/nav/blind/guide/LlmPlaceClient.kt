@@ -1,0 +1,245 @@
+package nav.blind.guide
+
+import android.util.Log
+import okio.ByteString.Companion.toByteString
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * 只把“要去哪里”交给云端模型。障碍和红绿灯不经过这里。
+ * 密钥为空时不创建客户端。
+ */
+data class UnderstandHit(
+    val dest: Dest?,
+    val http: Int,
+    val body: String
+)
+
+class LlmPlaceClient(
+    private val endpoint: String,
+    private val model: String,
+    private val apiKey: String,
+    private val style: Style
+) {
+    enum class Style { CHAT, RESPONSES }
+
+    fun understand(utterance: String, city: String, wgs: LatLng?): UnderstandHit {
+        if (apiKey.isBlank() || utterance.isBlank()) return UnderstandHit(null, 0, "密钥是空的")
+        return try {
+            val body = when (style) {
+                Style.CHAT -> chatBody(utterance, city, wgs)
+                Style.RESPONSES -> responsesBody(utterance, city, wgs)
+            }
+            val (code, text) = post(body)
+            if (code !in 200..299) {
+                Log.w(TAG, "place llm http $code")
+                return UnderstandHit(null, code, text.take(400))
+            }
+            val content = when (style) {
+                Style.CHAT -> chatText(text)
+                Style.RESPONSES -> responsesText(text)
+            }
+            Log.i(TAG, "http=$code content=${content.take(160)}")
+            UnderstandHit(PlaceReply.parse(content), code, content.ifBlank { text }.take(400))
+        } catch (e: Exception) {
+            Log.w(TAG, "place llm failed", e)
+            UnderstandHit(null, -1, e.javaClass.simpleName)
+        }
+    }
+
+    /** 问答框用。一句话口语，不走地点 JSON。 */
+    fun reply(question: String): String {
+        if (apiKey.isBlank() || question.isBlank()) return "没查到"
+        return try {
+            val asked = JSONObject().put("type", "input_text").put("text", question)
+            val body = when (style) {
+                Style.CHAT -> JSONObject()
+                    .put("model", model)
+                    .put("temperature", 0)
+                    .put(
+                        "messages",
+                        JSONArray()
+                            .put(JSONObject().put("role", "system").put("content", LlmPrompt.CHAT))
+                            .put(JSONObject().put("role", "user").put("content", question))
+                    )
+                Style.RESPONSES -> JSONObject()
+                    .put("model", model)
+                    .put("stream", false)
+                    .put("instructions", LlmPrompt.CHAT)
+                    .put(
+                        "input",
+                        JSONArray().put(
+                            JSONObject().put("role", "user").put("content", JSONArray().put(asked))
+                        )
+                    )
+            }
+            val (code, text) = post(body)
+            if (code !in 200..299) return "没查到"
+            val content = when (style) {
+                Style.CHAT -> chatText(text)
+                Style.RESPONSES -> responsesText(text)
+            }
+            content.ifBlank { "没查到" }
+        } catch (e: Exception) {
+            Log.w(TAG, "reply failed", e)
+            "没查到"
+        }
+    }
+
+    /** 阿珍问答：带当前摄像头帧一起问。jpeg 为空就退化成纯文本问答；失败返回空串。 */
+    fun visionReply(question: String, jpeg: ByteArray?): String {
+        if (apiKey.isBlank() || question.isBlank()) return ""
+        return try {
+            val parts = JSONArray().put(
+                JSONObject().put("type", "input_text").put("text", question)
+            )
+            if (jpeg != null && jpeg.isNotEmpty()) {
+                val dataUrl = "data:image/jpeg;base64," +
+                    jpeg.toByteString().base64()
+                parts.put(JSONObject().put("type", "input_image").put("image_url", dataUrl))
+            }
+            val body = when (style) {
+                Style.CHAT -> JSONObject()
+                    .put("model", model)
+                    .put("temperature", 0)
+                    .put(
+                        "messages",
+                        JSONArray()
+                            .put(JSONObject().put("role", "system").put("content", AjinPrompt.SYSTEM))
+                            .put(JSONObject().put("role", "user").put("content", parts))
+                    )
+                Style.RESPONSES -> JSONObject()
+                    .put("model", model)
+                    .put("stream", false)
+                    .put("instructions", AjinPrompt.SYSTEM)
+                    .put(
+                        "input",
+                        JSONArray().put(
+                            JSONObject().put("role", "user").put("content", parts)
+                        )
+                    )
+            }
+            val (code, text) = post(body)
+            if (code !in 200..299) return ""
+            val content = when (style) {
+                Style.CHAT -> chatText(text)
+                Style.RESPONSES -> responsesText(text)
+            }
+            content.ifBlank { "" }
+        } catch (e: Exception) {
+            Log.w(TAG, "vision reply failed", e)
+            ""
+        }
+    }
+
+    private fun post(body: JSONObject): Pair<Int, String> {
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 4_000
+            readTimeout = 8_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader()
+            ?.use { it.readText() }
+            .orEmpty()
+        return code to text
+    }
+
+    private fun chatBody(utterance: String, city: String, wgs: LatLng?): JSONObject {
+        return JSONObject()
+            .put("model", model)
+            .put("temperature", 0)
+            .put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", LlmPrompt.SYSTEM))
+                    .put(JSONObject().put("role", "user").put("content", LlmPrompt.userMessage(utterance, city, wgs)))
+            )
+    }
+
+    private fun responsesBody(utterance: String, city: String, wgs: LatLng?): JSONObject {
+        val user = JSONObject()
+            .put("type", "input_text")
+            .put("text", LlmPrompt.userMessage(utterance, city, wgs))
+        return JSONObject()
+            .put("model", model)
+            .put("stream", false)
+            .put("instructions", LlmPrompt.SYSTEM)
+            .put(
+                "input",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("content", JSONArray().put(user))
+                )
+            )
+    }
+
+    companion object {
+        private const val TAG = "LlmPlace"
+
+        private fun chatText(raw: String): String {
+            return JSONObject(raw)
+                .optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                .orEmpty()
+        }
+
+        /** 豆包 Responses：从 output 里抽出可念的那一段字。 */
+        fun responsesText(raw: String): String {
+            val root = JSONObject(raw)
+            val output = root.optJSONArray("output") ?: return root.optString("output_text")
+            val parts = ArrayList<String>()
+            for (i in 0 until output.length()) {
+                val item = output.optJSONObject(i) ?: continue
+                val content = item.optJSONArray("content")
+                if (content != null) {
+                    for (j in 0 until content.length()) {
+                        val piece = content.optJSONObject(j) ?: continue
+                        val text = piece.optString("text").ifBlank {
+                            piece.optString("output_text")
+                        }
+                        if (text.isNotBlank()) parts += text
+                    }
+                } else {
+                    val text = item.optString("text")
+                    if (text.isNotBlank()) parts += text
+                }
+            }
+            return parts.joinToString("").ifBlank { root.optString("output_text") }
+        }
+
+        fun create(provider: String, apiKey: String, model: String, baseUrl: String): LlmPlaceClient? {
+            if (apiKey.isBlank()) return null
+            val name = provider.trim().lowercase()
+            val doubao = name == "doubao" || name == "ark" || name == "volces"
+            val deepseek = name == "deepseek"
+            val style = if (doubao) Style.RESPONSES else Style.CHAT
+            val endpoint = baseUrl.ifBlank {
+                when {
+                    doubao -> "https://ark.cn-beijing.volces.com/api/v3/responses"
+                    deepseek -> "https://api.deepseek.com/chat/completions"
+                    else -> "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+                }
+            }
+            val chosen = model.ifBlank {
+                when {
+                    doubao -> "doubao-seed-2-1-lite-260915"
+                    deepseek -> "deepseek-chat"
+                    else -> "qwen-turbo"
+                }
+            }
+            Log.i(TAG, "provider=$name model=$chosen style=$style")
+            return LlmPlaceClient(endpoint, chosen, apiKey, style)
+        }
+    }
+}

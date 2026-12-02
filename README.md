@@ -57,7 +57,7 @@ macOS 或 Linux 使用 `./gradlew testDebugUnitTest assembleDebug`。Android Stu
 
 ## 协作与验证
 
-从 `main` 创建任务分支。改动识别和播报时，在 PR 写明使用的画面、预期提示、实际结果，以及使用的是真机还是模拟器。Android 工作流在推送到 `main` 和提交 PR 时校验模型、运行 JVM 测试并构建调试包。真实云端 ASR 测试在缺少服务密钥时自动跳过。
+从 `main` 创建任务分支。改动识别和播报时，在 PR 写明使用的画面、预期提示、实际结果，以及使用的是真机还是模拟器。Android 工作流在推送到 `main` 和提交 PR 时校验模型、运行 Android Lint 和 JVM 测试并构建调试包。真实云端 ASR 测试在缺少服务密钥时自动跳过。
 
 - [产品调研与首批试用设计](docs/产品调研与试用设计.md)
 - [开发规则、备份和恢复命令](docs/开发执行规则.md)
