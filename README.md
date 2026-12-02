@@ -1,0 +1,64 @@
+# 视障辅助 · Android 团队测试版
+
+帮助视障用户在熟悉路线上留意近处障碍。打开「看看周围」后，手机在本地识别画面中的人、车、椅子等物体，用中文提示镜头相对方位。点击「听听眼前有什么」可获取当前画面摘要。
+
+| 首页入口 | 试用条件 |
+| --- | --- |
+| 看看周围（离线） | 后置摄像头、相机权限，中文播报需要可用的系统 TTS 引擎及中文语音数据 |
+| 开始导航 | 百度步行路线依赖地图服务配置、网络和定位权限 |
+| 问问阿珍 | 联网问答依赖大模型服务，云端语音按需配置 |
+
+当前交付平台为 Android。iOS 和原生 HarmonyOS 仍处于规划阶段。单目框高只用于粗分远近。台阶、坑洞和盲道不在当前模型的类别中。没有播报时仍可能有障碍，灯色提示也不能判断是否可以过街。
+
+## 从克隆到运行
+
+准备 JDK 17 和 Android SDK。在 SDK Manager 安装 Android 14（API 34）、Build-Tools 34.0.0 和 Platform-Tools。使用仓库内的 Gradle 8.7 Wrapper。首次构建需要联网下载依赖。Windows 建议使用简短的英文工程路径。
+
+~~~powershell
+git clone https://github.com/ZakiHuang1024/blind-nav.git
+cd blind-nav
+.\gradlew.bat testDebugUnitTest assembleDebug
+~~~
+
+macOS 或 Linux 使用 `./gradlew testDebugUnitTest assembleDebug`。Android Studio 可直接打开仓库根目录，Gradle JDK 选择 17。如命令行未找到 SDK，设置 `ANDROID_HOME` 或在本地 `local.properties` 中配置 `sdk.dir`。仓库已包含测试权重，离线识别无需服务密钥。
+
+产物位于 `app/build/outputs/apk/debug/app-debug.apk`。连接设备或启动模拟器后运行 `adb install -r app/build/outputs/apk/debug/app-debug.apk`。应用名为「视障辅助·测试版」，包名为 `nav.blind.preview`，可以与原样例并存。
+
+## 在电脑上试近处提醒
+
+1. 在 Android Studio 的 Device Manager 启动带后置摄像头的虚拟设备。使用电脑摄像头时，在该设备的相机设置中选择 Webcam，再启动设备。
+2. 打开「视障辅助·测试版」→「看看周围」，允许相机。等待状态变为「正在识别周围物品」。
+3. 坐在原地，让人或椅子分别出现在后摄画面的左侧、中央和右侧。比较画面、中文方位和提示时机。让目标在画面中变大，再观察是否出现「近处」提醒。
+4. 点击「听听眼前有什么」。听不到声音时，先在模拟器的系统语音合成设置中试听中文，并检查媒体音量。使用固定图片时目标位置不会改变；震动触感需用真机体验。
+
+## 代码导览
+
+业务源码位于 `app/src/main/java/nav/blind/`，JVM 测试位于 `app/src/test/`。
+
+| 目录或入口 | 职责 |
+| --- | --- |
+| `ExploreActivity`、`ui/` | 离线识别会话、相机选择和统一的 CameraX RGBA 分析流 |
+| `ml/`、`pipeline/` | 模型加载、补边与坐标还原、结果解码、画面健康状态和帧处理 |
+| `decision/` | 归一化检测框、类别名称、距离估计、风险分级和跨帧去重，支持纯 Kotlin 测试 |
+| `audio/`、`feedback/` | 音频优先级、打断与过期处理、系统中文 TTS 和震动 |
+| `service/`、`guide/`、`ajin/`、`voice/` | 导航前台服务、步行引导、问答和语音服务接入 |
+
+## 配置可选的联网功能
+
+以下键只写入本机根目录的 `local.properties`。只测试「看看周围」时可全部留空。
+
+| 功能 | 配置项 |
+| --- | --- |
+| 百度路线 | `baidu.map.ak` |
+| 问答服务 | `llm.provider`、`llm.api.key`，可选 `llm.model`、`llm.base.url` |
+| 火山语音 | `speech.api.key`，可选 `speech.asr.resource`、`speech.tts.resource`、`speech.tts.voice`、`speech.tts.http.url` |
+
+调试构建会将已填写的服务配置编入 APK，团队分享请使用空配置构建。Release 构建清空语音及大模型密钥，地图 AK 仍取本地配置。
+
+## 协作与验证
+
+从 `main` 创建任务分支。改动识别和播报时，在 PR 写明使用的画面、预期提示、实际结果，以及使用的是真机还是模拟器。Android 工作流在推送到 `main` 和提交 PR 时校验模型、运行 JVM 测试并构建调试包。真实云端 ASR 测试在缺少服务密钥时自动跳过。
+
+- [产品调研与首批试用设计](docs/产品调研与试用设计.md)
+- [开发规则、备份和恢复命令](docs/开发执行规则.md)
+- [模型输入输出与替换注意事项](app/src/main/assets/README.md)
