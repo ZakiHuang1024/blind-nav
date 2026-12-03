@@ -15,11 +15,9 @@
     <string name="settings">设置</string>
     <string name="go">前往</string>
     <string name="dest_hint">输入地点或街道名</string>
-    <string name="dest_field">目的地输入框</string>
     <string name="settings_body">语音为主。滑到按钮上会念出名字，双击就执行。点空白处可以停播报；读屏开着时，点空白处交给读屏。</string>
     <string name="close_settings">关闭设置</string>
     <string name="nav_section_label">语音导航</string>
-    <item type="string" name="nav_box_title">@string/home_headline_default</item>
     <string name="qa_title">问问阿珍</string>
     <string name="qa_hint">对着画面问周围</string>
     <string name="qa_card">问问阿珍，点按对着画面问</string>

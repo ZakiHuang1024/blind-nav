@@ -36,6 +36,7 @@ import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ViewPort
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import nav.blind.R
 import nav.blind.databinding.ActivityMainBinding
 import nav.blind.debug.DebugProjector
@@ -152,6 +153,8 @@ class MainActivity : AppCompatActivity() {
         debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        ViewCompat.setAccessibilityHeading(binding.appHeading, true)
+        ViewCompat.setAccessibilityHeading(binding.headline, true)
         onBackPressedDispatcher.addCallback(this, backCallback)
 
         binding.btnToggle.setOnClickListener {

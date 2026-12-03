@@ -12,6 +12,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.lifecycle.Lifecycle
 import nav.blind.audio.AndroidAudioFocus
 import nav.blind.audio.AndroidTtsSink
@@ -55,6 +56,7 @@ class ExploreActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityExploreBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        ViewCompat.setAccessibilityHeading(binding.exploreHeading, true)
         speaker = Announcer(this)
         bus = AudioBus(AndroidTtsSink(speaker), focus = AndroidAudioFocus(this))
         speaker.onTtsBroken = { speechProblem = true; renderStatus() }
