@@ -76,20 +76,28 @@ class AudioBus(
         val entry = Entry(req, onDone, onError)
         val cur = active
         if (cur == null) {
-            if (routePaused && req.priority.pauseable) enqueue(entry) else start(entry)
+            if (routePaused && req.priority.pauseable) enqueue(entry, now) else start(entry)
             return
         }
         when {
-            // 更急的抢话，连排队的旧句子一起作废
+            // 更急的抢话：旧的安全/路线项作废，但已经等待的紧急项必须保留。
             req.priority.rank < cur.entry.req.priority.rank -> {
-                pending.clear()
+                pending.removeAll {
+                    it.req.expired(now) || it.req.priority != SpeechPriority.EMERGENCY
+                }
+                val hasWaitingEmergency = pending.isNotEmpty()
                 cut()
-                start(entry)
+                if (!hasWaitingEmergency) {
+                    start(entry)
+                } else {
+                    enqueue(entry, now)
+                    nextOrIdle()
+                }
             }
             // 同级紧急：不能丢，排后面补播
-            req.priority == SpeechPriority.EMERGENCY -> enqueue(entry)
+            req.priority == SpeechPriority.EMERGENCY -> enqueue(entry, now)
             // 安全/路线压不住当前这句，但也要补出去
-            req.priority.rank <= SpeechPriority.ROUTE.rank -> enqueue(entry)
+            req.priority.rank <= SpeechPriority.ROUTE.rank -> enqueue(entry, now)
             // 提示类不插队
             else -> Unit
         }
@@ -114,9 +122,26 @@ class AudioBus(
         focus.release()
     }
 
-    private fun enqueue(entry: Entry) {
-        if (pending.size >= MAX_QUEUE) pending.removeFirst()
-        pending.addLast(entry)
+    private fun enqueue(entry: Entry, now: Long) {
+        // 过期项不再占队列槽位，尤其不能让已过期的紧急项参与淘汰比较。
+        pending.removeAll { it.req.expired(now) }
+        if (pending.size < MAX_QUEUE) {
+            pending.addLast(entry)
+            return
+        }
+
+        // 满队列时先淘汰最缓、且同级里最早的一条。新来的更缓则直接丢掉，
+        // 不能让普通提示挤掉已经排队的紧急或安全播报。
+        var victim: Entry? = null
+        for (queued in pending) {
+            if (victim == null || queued.req.priority.rank > victim.req.priority.rank) {
+                victim = queued
+            }
+        }
+        if (victim != null && entry.req.priority.rank <= victim.req.priority.rank) {
+            pending.remove(victim)
+            pending.addLast(entry)
+        }
     }
 
     private fun start(entry: Entry) {
@@ -207,16 +232,23 @@ class AudioBus(
     }
 
     private fun nextOrIdle() {
+        // 恢复路线或一个旧回调晚到时，不能在现有播报之上再起一句。
+        if (active != null) return
+
         val now = System.currentTimeMillis()
-        while (pending.isNotEmpty()) {
-            val next = pending.first()
-            if (next.req.expired(now)) {
-                pending.removeFirst()
-                continue
+        pending.removeAll { it.req.expired(now) }
+
+        // 在可播放项里选最高优先级；同级只替换为更高等级，保持原有入队顺序。
+        var next: Entry? = null
+        for (candidate in pending) {
+            if (routePaused && candidate.req.priority.pauseable) continue
+            val selected = next
+            if (selected == null || candidate.req.priority.rank < selected.req.priority.rank) {
+                next = candidate
             }
-            // 问答页暂停期间，路线/提示类留在队列里，先不播
-            if (routePaused && next.req.priority.pauseable) break
-            pending.removeFirst()
+        }
+        if (next != null) {
+            pending.remove(next)
             start(next)
             return
         }
@@ -224,7 +256,7 @@ class AudioBus(
     }
 
     companion object {
-        /** 排队上限。超过就丢最旧的，安全信息只保留最新的。 */
+        /** 排队上限。超过时先丢最缓且最早的条目。 */
         const val MAX_QUEUE = 3
     }
 }

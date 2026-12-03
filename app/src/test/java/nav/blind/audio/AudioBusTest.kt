@@ -27,13 +27,15 @@ class AudioBusTest {
         }
 
         fun finish() {
-            onDone?.invoke()
+            val callback = onDone
             onDone = null
+            callback?.invoke()
         }
 
         fun fail(reason: String) {
-            onFail?.invoke(reason)
+            val callback = onFail
             onFail = null
+            callback?.invoke(reason)
         }
     }
 
@@ -164,6 +166,200 @@ class AudioBusTest {
         local.finish()
         // 最旧的“排队0”被丢掉，补播的是“排队1”
         assertEquals("排队1", local.spoken[1])
+    }
+
+    @Test
+    fun fullQueueEvictsLowPriorityInsteadOfEmergency() {
+        val local = FakeSink()
+        val bus = AudioBus(local)
+        var emergencyDone = 0
+
+        bus.speak(req("正在念紧急", SpeechPriority.EMERGENCY))
+        bus.speak(
+            req("排队紧急", SpeechPriority.EMERGENCY),
+            onDone = { emergencyDone++ }
+        )
+        bus.speak(req("排队安全", SpeechPriority.SAFETY))
+        bus.speak(req("旧路线", SpeechPriority.ROUTE))
+        bus.speak(req("新路线", SpeechPriority.ROUTE))
+
+        assertEquals(AudioBus.MAX_QUEUE, bus.queued)
+        local.finish()
+
+        assertEquals("排队紧急", local.spoken[1])
+        assertEquals(0, emergencyDone)
+
+        local.finish()
+
+        assertEquals(1, emergencyDone)
+    }
+
+    @Test
+    fun waitingEmergencyRunsBeforeEarlierSafetyAndRoute() {
+        val local = FakeSink()
+        val bus = AudioBus(local)
+
+        bus.speak(req("正在念紧急", SpeechPriority.EMERGENCY))
+        bus.speak(req("先排队的灯", SpeechPriority.SAFETY))
+        bus.speak(req("更早排队的路线", SpeechPriority.ROUTE))
+        bus.speak(req("等待中的紧急", SpeechPriority.EMERGENCY))
+
+        local.finish()
+        assertEquals("等待中的紧急", local.spoken[1])
+
+        local.finish()
+        assertEquals("先排队的灯", local.spoken[2])
+
+        local.finish()
+        assertEquals("更早排队的路线", local.spoken[3])
+    }
+
+    @Test
+    fun samePriorityEmergenciesKeepInsertionOrder() {
+        val local = FakeSink()
+        val bus = AudioBus(local)
+
+        bus.speak(req("正在念紧急", SpeechPriority.EMERGENCY))
+        bus.speak(req("紧急第一句", SpeechPriority.EMERGENCY))
+        bus.speak(req("紧急第二句", SpeechPriority.EMERGENCY))
+
+        local.finish()
+        assertEquals("紧急第一句", local.spoken[1])
+
+        local.finish()
+        assertEquals("紧急第二句", local.spoken[2])
+    }
+
+    @Test
+    fun preemptionKeepsWaitingEmergencyAdjacentToNewEmergency() {
+        val local = FakeSink()
+        val bus = AudioBus(local)
+
+        bus.speak(req("先念的紧急", SpeechPriority.EMERGENCY))
+        bus.speak(req("等待中的紧急", SpeechPriority.EMERGENCY))
+        bus.stopCurrent()
+        bus.speak(req("随后回答的问题", SpeechPriority.DIALOG))
+
+        bus.speak(req("抢话的紧急", SpeechPriority.EMERGENCY))
+
+        assertEquals("等待中的紧急", bus.current?.text)
+        assertEquals(1, bus.queued)
+
+        local.finish()
+        assertEquals("抢话的紧急", local.spoken[3])
+    }
+
+    @Test
+    fun resumingRouteDoesNotReplaceActiveRequest() {
+        val local = FakeSink()
+        val bus = AudioBus(local)
+        var dialogDone = 0
+
+        bus.pauseRoute(true)
+        bus.speak(req("暂停中的路线", SpeechPriority.ROUTE))
+        bus.speak(req("正在回答的问题", SpeechPriority.DIALOG), onDone = { dialogDone++ })
+
+        bus.pauseRoute(false)
+
+        assertEquals(listOf("正在回答的问题"), local.spoken)
+        assertEquals("正在回答的问题", bus.current?.text)
+        assertEquals(0, dialogDone)
+
+        local.finish()
+
+        assertEquals(1, dialogDone)
+        assertEquals("暂停中的路线", local.spoken[1])
+        assertEquals("暂停中的路线", bus.current?.text)
+    }
+
+    @Test
+    fun pausedRouteHeadDoesNotBlockEmergencyBehindIt() {
+        val local = FakeSink()
+        val bus = AudioBus(local)
+        var laterEmergencyDone = 0
+
+        bus.pauseRoute(true)
+        bus.speak(req("正在念紧急", SpeechPriority.EMERGENCY))
+        bus.speak(req("暂停中的路线", SpeechPriority.ROUTE))
+        bus.speak(
+            req("后续紧急", SpeechPriority.EMERGENCY),
+            onDone = { laterEmergencyDone++ }
+        )
+
+        local.finish()
+
+        assertEquals("后续紧急", local.spoken[1])
+        assertEquals("后续紧急", bus.current?.text)
+        assertEquals(1, bus.queued)
+        assertEquals(0, laterEmergencyDone)
+
+        local.finish()
+
+        assertEquals(1, laterEmergencyDone)
+        assertEquals(1, bus.queued)
+
+        bus.pauseRoute(false)
+
+        assertEquals("暂停中的路线", local.spoken[2])
+        assertEquals(0, bus.queued)
+    }
+
+    @Test
+    fun expiredQueuedSafetyIsDroppedAndNeverCallsDone() {
+        val local = FakeSink()
+        val bus = AudioBus(local)
+        var expiredDone = 0
+
+        bus.pauseRoute(true)
+        bus.speak(req("正在念紧急", SpeechPriority.EMERGENCY))
+        bus.speak(req("暂停中的路线", SpeechPriority.ROUTE))
+        bus.speak(
+            SpeechRequest(
+                text = "已过期的安全提醒",
+                priority = SpeechPriority.SAFETY,
+                validUntilMs = 0L
+            ),
+            onDone = { expiredDone++ },
+            now = -1L
+        )
+
+        local.finish()
+
+        assertEquals(1, bus.queued)
+        assertEquals(0, expiredDone)
+
+        bus.pauseRoute(false)
+
+        assertEquals("暂停中的路线", local.spoken[1])
+        assertEquals(0, expiredDone)
+    }
+
+    @Test
+    fun expiredEmergencyDoesNotOccupyQueueCapacity() {
+        val local = FakeSink()
+        val bus = AudioBus(local)
+
+        bus.speak(req("正在念紧急", SpeechPriority.EMERGENCY))
+        bus.speak(
+            SpeechRequest(
+                text = "已过期的紧急",
+                priority = SpeechPriority.EMERGENCY,
+                validUntilMs = 0L
+            ),
+            now = -1L
+        )
+        bus.speak(req("第一盏灯", SpeechPriority.SAFETY), now = 1L)
+        bus.speak(req("唯一路线", SpeechPriority.ROUTE), now = 1L)
+        bus.speak(req("第二盏灯", SpeechPriority.SAFETY), now = 2L)
+
+        local.finish()
+        local.finish()
+        local.finish()
+
+        assertEquals(
+            listOf("正在念紧急", "第一盏灯", "第二盏灯", "唯一路线"),
+            local.spoken
+        )
     }
 
     @Test

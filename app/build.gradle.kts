@@ -32,8 +32,8 @@ android {
         applicationId = "nav.blind"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2.1"
+        versionCode = 3
+        versionName = "0.2.2"
         buildConfigField("String", "BAIDU_MAP_AK", "\"${localValue("baidu.map.ak")}\"")
         buildConfigField("String", "LLM_PROVIDER", "\"${localValue("llm.provider")}\"")
         buildConfigField("String", "LLM_API_KEY", "\"${localValue("llm.api.key")}\"")

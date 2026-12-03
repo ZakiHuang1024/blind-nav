@@ -40,6 +40,9 @@ class ChatActivity : AppCompatActivity() {
     private var cameraProvider: ProcessCameraProvider? = null
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val latestJpeg = AtomicReference<ByteArray?>(null)
+    private val frameLock = Any()
+    @Volatile
+    private var pageSessionId = 0L
     private var lastShotMs = 0L
     private var navService: NavService? = null
     private var bound = false
@@ -49,6 +52,8 @@ class ChatActivity : AppCompatActivity() {
             navService = (binder as? NavService.LocalBinder)?.service
             bound = true
             navService?.setRouteAnnouncementsPaused(true)
+            val session = pageSessionId
+            if (session != 0L) AjinAsk.listener?.onPageStarted(session)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -60,6 +65,7 @@ class ChatActivity : AppCompatActivity() {
     private val requestCamera = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        if (pageSessionId == 0L) return@registerForActivityResult
         if (granted) startCamera() else showAnswer(getString(R.string.qa_need_camera))
     }
 
@@ -68,15 +74,26 @@ class ChatActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         binding = ActivityChatBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        AjinAsk.attach(this)
         binding.btnBack.setOnClickListener { finish() }
         binding.btnAsk.setOnClickListener {
-            AjinAsk.listener?.onMic(latestJpeg.get()?.copyOf())
+            val session = pageSessionId
+            if (session == 0L) return@setOnClickListener
+            val jpeg = synchronized(frameLock) {
+                latestJpeg.get()?.copyOf()
+            }
+            AjinAsk.listener?.onMic(session, jpeg)
         }
     }
 
     override fun onResume() {
         super.onResume()
+        val session = AjinAsk.startPage(this)
+        synchronized(frameLock) {
+            pageSessionId = session
+            latestJpeg.set(null)
+        }
+        lastShotMs = 0L
+        AjinAsk.listener?.onPageStarted(session)
         NavService.start(this)
         if (!bound) {
             bindService(Intent(this, NavService::class.java), connection, Context.BIND_AUTO_CREATE)
@@ -92,6 +109,13 @@ class ChatActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        val session = synchronized(frameLock) {
+            val current = pageSessionId
+            pageSessionId = 0L
+            latestJpeg.set(null)
+            current
+        }
+        if (session != 0L) AjinAsk.pausePage(this, session)
         navService?.setRouteAnnouncementsPaused(false)
         releaseCamera()
         super.onPause()
@@ -109,15 +133,20 @@ class ChatActivity : AppCompatActivity() {
     }
 
     private fun startCamera() {
+        val session = pageSessionId
+        if (session == 0L) return
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
-            if (isDestroyed) return@addListener
+            if (isDestroyed || pageSessionId != session) return@addListener
             val provider = future.get()
+            if (pageSessionId != session) return@addListener
             cameraProvider = provider
             val preview = Preview.Builder().build().also {
                 it.setSurfaceProvider(binding.previewView.surfaceProvider)
             }
-            val analysis = createRgbaAnalysis(analysisExecutor, ::captureJpeg)
+            val analysis = createRgbaAnalysis(analysisExecutor) { image ->
+                captureJpeg(image, session)
+            }
             val wide = getSharedPreferences(UiPrefs.FILE, MODE_PRIVATE)
                 .getBoolean(UiPrefs.WIDE, true)
             try {
@@ -151,12 +180,16 @@ class ChatActivity : AppCompatActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun captureJpeg(image: ImageProxy) {
+    private fun captureJpeg(image: ImageProxy, session: Long) {
         try {
+            if (pageSessionId != session) return
             val now = SystemClock.elapsedRealtime()
             if (now - lastShotMs < 400) return
             lastShotMs = now
-            latestJpeg.set(jpegOf(image))
+            val jpeg = jpegOf(image) ?: return
+            synchronized(frameLock) {
+                if (pageSessionId == session) latestJpeg.set(jpeg)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "frame", e)
         } finally {
@@ -167,10 +200,16 @@ class ChatActivity : AppCompatActivity() {
     private fun releaseCamera() {
         cameraProvider?.unbindAll()
         cameraProvider = null
-        latestJpeg.set(null)
+        synchronized(frameLock) {
+            latestJpeg.set(null)
+        }
     }
 
     override fun onDestroy() {
+        synchronized(frameLock) {
+            pageSessionId = 0L
+            latestJpeg.set(null)
+        }
         releaseCamera()
         analysisExecutor.shutdown()
         AjinAsk.detach(this)

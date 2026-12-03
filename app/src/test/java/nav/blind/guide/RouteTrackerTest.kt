@@ -120,4 +120,45 @@ class RouteTrackerTest {
         assertTrue(c.isNotEmpty())
         assertEquals(0, c.first().index)
     }
+
+    @Test
+    fun destinationAcrossShortCrosswalk_requiresFreshFarSideEvidence() {
+        val step = shortRoute().steps.first()
+        val tracker = RouteTracker(WalkingRoute(8, 20, listOf(step), step.end))
+        fun fix(point: LatLng, accuracy: Float, mode: TravelMode) =
+            tracker.onFix(point, 1_000L, accuracy, mode, quiet = false)
+
+        val nearCurb = fix(start, 3f, TravelMode.WALK)
+        assertTrue(nearCurb.any { it is RouteCue.AtCrosswalk })
+        assertFalse(RouteCue.NearDest in nearCurb)
+        assertFalse(RouteCue.Arrived in nearCurb)
+        assertFalse(RouteCue.Arrived in fix(north(4.0), 3f, TravelMode.WAIT))
+        assertFalse(RouteCue.Arrived in fix(step.end, 30f, TravelMode.CROSS))
+        assertFalse(RouteCue.Arrived in fix(start, 3f, TravelMode.CROSS))
+        assertTrue(RouteCue.Arrived in fix(step.end, 3f, TravelMode.CROSS))
+        assertFalse(RouteCue.Arrived in fix(step.end, 3f, TravelMode.WALK))
+    }
+
+    @Test
+    fun nearbyDestinationOnReturnLeg_doesNotEndOutboundLeg() {
+        val middle = north(90.0)
+        val end = north(5.0)
+        fun leg(a: LatLng, b: LatLng) = RouteStep("步行", 90, a, b, listOf(a, b))
+        val tracker = RouteTracker(WalkingRoute(175, 150, listOf(leg(start, middle), leg(middle, end)), end))
+        assertFalse(RouteCue.Arrived in tracker.onFix(start, 1_000, 3f, TravelMode.WALK, false))
+        tracker.onFix(middle, 80_000, 3f, TravelMode.WALK, false)
+        assertFalse(RouteCue.Arrived in tracker.onFix(end, 160_000, 28f, TravelMode.WALK, false))
+        assertTrue(RouteCue.Arrived in tracker.onFix(end, 161_000, 3f, TravelMode.WALK, false))
+    }
+
+    @Test
+    fun singleLoopStep_requiresAnApproachBeforeReturningToDestination() {
+        val far = north(80.0)
+        val end = north(4.0)
+        val loop = RouteStep("沿步道绕行", 156, start, end, listOf(start, far, end))
+        val tracker = RouteTracker(WalkingRoute(156, 120, listOf(loop), end))
+        assertFalse(RouteCue.Arrived in tracker.onFix(start, 0, 3f, TravelMode.WALK, false))
+        tracker.onFix(far, 60_000, 3f, TravelMode.WALK, false)
+        assertTrue(RouteCue.Arrived in tracker.onFix(end, 120_000, 3f, TravelMode.WALK, false))
+    }
 }

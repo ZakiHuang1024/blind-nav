@@ -41,6 +41,13 @@ class RouteTracker(private val route: WalkingRoute) {
     private val saidForceCross = HashSet<Int>()
     private var saidNear = false
     private var saidArrived = false
+
+    // 末段若绕一圈回到起点附近，首次定位落在终点半径内不能作为到达证据。
+    private val finalStepLoopsBack = route.steps.lastOrNull()?.let { step ->
+        Geo.meters(step.start, route.destination) <= NEAR_DEST_M &&
+            step.path.any { Geo.meters(it, route.destination) > NEAR_DEST_M }
+    } ?: false
+    private var sawFinalApproach = false
     private var offSince = 0L
 
     fun currentIndex(): Int = index
@@ -66,20 +73,9 @@ class RouteTracker(private val route: WalkingRoute) {
         mode: TravelMode,
         quiet: Boolean
     ): List<RouteCue> {
-        if (route.steps.isEmpty() || accuracyM > 40f) return emptyList()
+        if (route.steps.isEmpty() || !accuracyM.isFinite() || accuracyM !in 0f..40f) return emptyList()
         if (index > route.steps.lastIndex) index = route.steps.lastIndex
         val cues = ArrayList<RouteCue>()
-
-        val distDest = Geo.meters(here, route.destination)
-        if (!saidNear && distDest <= 20.0) {
-            saidNear = true
-            cues += RouteCue.NearDest
-        }
-        if (!saidArrived && distDest <= 12.0) {
-            saidArrived = true
-            cues += RouteCue.Arrived
-            return cues
-        }
 
         val off = distanceToRoute(here)
         if (off > 30.0) {
@@ -98,7 +94,12 @@ class RouteTracker(private val route: WalkingRoute) {
         val distEnd = Geo.meters(here, step.end)
         val distStart = Geo.meters(here, step.start)
 
-        if (step.crossingKind != CrossingKind.NONE) {
+        val isCrossing = step.crossingKind != CrossingKind.NONE
+        val farSide = max(4.0, len * 0.4)
+        val atFarSide = distEnd <= farSide && distStart >= len * 0.6 &&
+            distStart > distEnd && accuracyM <= min(ARRIVAL_M, len)
+
+        if (isCrossing) {
             // 接近阈值：长段最多 25 米提醒，短段按段长缩，避免 8 米段一上来就“到斑马线了”
             val approachAt = min(25.0, max(6.0, len * 1.2))
             val crossAt = min(12.0, max(4.0, len * 0.6))
@@ -118,8 +119,7 @@ class RouteTracker(private val route: WalkingRoute) {
                 cues += RouteCue.CrossWithoutLight(index)
             }
             // 过完 = 贴近对岸 + 已经离开起点（移动证据），两条同时满足才算
-            val farSide = max(4.0, len * 0.4)
-            if (distEnd <= farSide && distStart >= len * 0.6 && saidCrossed.add(index)) {
+            if (atFarSide && saidCrossed.add(index)) {
                 cues += RouteCue.Crossed(index)
             }
         } else if (mode == TravelMode.WALK) {
@@ -134,10 +134,29 @@ class RouteTracker(private val route: WalkingRoute) {
             }
         }
 
+        if (index == route.steps.lastIndex) {
+            val distDest = Geo.meters(here, route.destination)
+            if (off <= 30.0 && distDest > NEAR_DEST_M && accuracyM <= ARRIVAL_M) {
+                sawFinalApproach = true
+            }
+            // 过街末段必须由当前定位区分两侧；先前一次粗略定位不能确认当前已在对岸。
+            val pastCrossing = !isCrossing || (atFarSide && distStart - distEnd >= accuracyM)
+            if ((!finalStepLoopsBack || sawFinalApproach) && pastCrossing) {
+                if (!saidNear && distDest <= NEAR_DEST_M && accuracyM <= NEAR_DEST_M) {
+                    saidNear = true
+                    cues += RouteCue.NearDest
+                }
+                if (!saidArrived && distDest <= ARRIVAL_M && accuracyM <= ARRIVAL_M) {
+                    saidArrived = true
+                    cues += RouteCue.Arrived
+                }
+            }
+        }
+
         // 指针推进：过了本段末端才走。过街段没看到“到对岸”的证据时绝不推进（短段也不跳）。
         val passAt = min(12.0, max(4.0, len * 0.35))
         if (distEnd <= passAt && index < route.steps.lastIndex) {
-            val holdForCross = step.crossingKind != CrossingKind.NONE && index !in saidCrossed
+            val holdForCross = isCrossing && !atFarSide
             if (!holdForCross) index++
         }
         return cues
@@ -153,5 +172,10 @@ class RouteTracker(private val route: WalkingRoute) {
             }
         }
         return best
+    }
+
+    private companion object {
+        const val NEAR_DEST_M = 20.0
+        const val ARRIVAL_M = 12.0
     }
 }

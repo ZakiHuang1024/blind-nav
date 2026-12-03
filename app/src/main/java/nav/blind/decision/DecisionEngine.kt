@@ -59,8 +59,8 @@ class DecisionEngine(
         // 同类只取一个；先看近处，再看镜头中央，再按估算距离排序。
         val obstacles = valid.filter { it.label in obstacleLabels }
             .sortedWith(compareBy<Detection>(
-                { distanceOf(it) > obstacleNearM },
-                { distanceOf(it) <= obstacleNearM && !central(it) },
+                { !isNear(it) },
+                { isNear(it) && !central(it) },
                 { distanceOf(it) }
             ))
             .distinctBy { it.label }
@@ -68,11 +68,12 @@ class DecisionEngine(
         for (d in obstacles) {
             if (out.size >= maxPerFrame) break
             val dist = distanceOf(d)
+            val near = isNear(d)
             val severity: Severity
             val band: Band
             val vibrate: Vibrate
             when {
-                dist <= obstacleNearM -> {
+                near -> {
                     severity = Severity.EMERGENCY
                     band = Band.NEAR
                     vibrate = Vibrate.LONG
@@ -193,6 +194,10 @@ class DecisionEngine(
 
     private fun distanceOf(d: Detection): Float = d.distanceM ?: d.estimatedDistanceFromBox(distanceCalib)
 
+    /** 可信测距优先；大型车辆的无米数大框规则只补充紧急档。 */
+    private fun isNear(d: Detection): Boolean =
+        distanceOf(d) <= obstacleNearM || d.isUnmeasuredLargeVehicleVisuallyNear()
+
     /** 障碍物播报文本，如 "前方 2 米有人"、"左前方 3 米有车"。 */
     private fun obstacleText(d: Detection): String {
         val dir = when {
@@ -202,7 +207,7 @@ class DecisionEngine(
         }
         // 单目框高只用于提示分级。手机视角、物体高度及遮挡均会改变估计。
         if (d.distanceM == null) {
-            val proximity = if (distanceOf(d) <= obstacleNearM) "近处" else ""
+            val proximity = if (isNear(d)) "近处" else ""
             return "$dir${proximity}有${ObjectLabels.zh(d.label)}"
         }
         val dist = distanceOf(d).coerceAtLeast(0.5f)

@@ -60,11 +60,27 @@ class VoiceEngineTest {
         }
     }
 
+    private class ManualPost {
+        data class Task(val delayMs: Long, val block: () -> Unit)
+
+        val tasks = mutableListOf<Task>()
+
+        fun post(delayMs: Long, block: () -> Unit) {
+            tasks += Task(delayMs, block)
+        }
+
+        fun run(index: Int = 0) {
+            val task = tasks.removeAt(index)
+            task.block()
+        }
+    }
+
     private fun engine(
         asr: FakeAsr,
         sink: FakeSink = FakeSink(),
-        bus: AudioBus = AudioBus(sink)
-    ): VoiceEngine = VoiceEngine(bus, asr, post = { _, block -> block() })
+        bus: AudioBus = AudioBus(sink),
+        post: (Long, () -> Unit) -> Unit = { _, block -> block() }
+    ): VoiceEngine = VoiceEngine(bus, asr, post = post)
 
     @Test
     fun startOpensMic() {
@@ -122,9 +138,165 @@ class VoiceEngineTest {
 
         assertEquals(1, barged)
         assertFalse(bus.isSpeaking)
-        // 停止守卫过后重新开麦
+        // 连续流在插话期间本来就开着麦，守卫过后只恢复 LISTENING 状态
         assertTrue(e.isListening)
+        assertEquals(1, asr.starts)
+    }
+
+    @Test
+    fun pauseDuringGuardPreventsDelayedReopen() {
+        val asr = FakeAsr(continuous = true)
+        val sink = FakeSink()
+        val bus = AudioBus(sink)
+        val delayed = ManualPost()
+        val e = engine(asr, sink, bus, delayed::post)
+
+        e.start()
+        bus.speak(SpeechRequest("沿中山路走八百米，然后左转", SpeechPriority.ROUTE, Vibrate.NONE))
+        asr.partial("停一下")
+        assertEquals(VoiceEngine.STOP_GUARD_MS, delayed.tasks.single().delayMs)
+        e.pause()
+        delayed.run()
+
+        assertEquals(1, asr.starts)
+        assertEquals(1, asr.stops)
+        assertEquals(VoiceEngine.State.IDLE, e.state)
+        assertFalse(e.isListening)
+    }
+
+    @Test
+    fun oldGuardCannotReopenMicrophoneInNewSession() {
+        val asr = FakeAsr(continuous = true)
+        val sink = FakeSink()
+        val bus = AudioBus(sink)
+        val delayed = ManualPost()
+        val e = engine(asr, sink, bus, delayed::post)
+
+        e.start()
+        bus.speak(SpeechRequest("沿中山路走八百米，然后左转", SpeechPriority.ROUTE, Vibrate.NONE))
+        asr.partial("停一下")
+        e.pause()
+        e.start()
+        delayed.run()
+
         assertEquals(2, asr.starts)
+        assertEquals(1, asr.stops)
+        assertTrue(e.isListening)
+    }
+
+    @Test
+    fun pauseWhileContinuousBackendIsSpeakingClosesOpenMicrophone() {
+        val asr = FakeAsr(continuous = true)
+        val sink = FakeSink()
+        val bus = AudioBus(sink)
+        val e = engine(asr, sink, bus)
+
+        e.start()
+        bus.speak(SpeechRequest("沿中山路走八百米", SpeechPriority.ROUTE, Vibrate.NONE))
+        e.pause()
+        sink.finish()
+
+        assertEquals(1, asr.starts)
+        assertEquals(1, asr.stops)
+        assertEquals(VoiceEngine.State.IDLE, e.state)
+    }
+
+    @Test
+    fun lateSpeechStartAfterPauseDoesNotReopenContinuousMicrophone() {
+        val asr = FakeAsr(continuous = true)
+        val sink = FakeSink()
+        val bus = AudioBus(sink)
+        val e = engine(asr, sink, bus)
+
+        e.start()
+        e.pause()
+        bus.speak(SpeechRequest("沿中山路走八百米", SpeechPriority.ROUTE, Vibrate.NONE))
+
+        assertEquals(1, asr.starts)
+        assertEquals(1, asr.stops)
+        assertEquals(VoiceEngine.State.IDLE, e.state)
+    }
+
+    @Test
+    fun pauseWhileHalfDuplexIsSpeakingDoesNotTreatMicAsOpen() {
+        val asr = FakeAsr(continuous = false)
+        val sink = FakeSink()
+        val bus = AudioBus(sink)
+        val e = engine(asr, sink, bus)
+
+        e.start()
+        bus.speak(SpeechRequest("沿中山路走八百米", SpeechPriority.ROUTE, Vibrate.NONE))
+        e.pause()
+        sink.finish()
+
+        assertEquals(1, asr.starts)
+        assertEquals(1, asr.stops)
+        assertEquals(VoiceEngine.State.IDLE, e.state)
+    }
+
+    @Test
+    fun pauseIgnoresLateFinalAndErrorCallbacks() {
+        val asr = FakeAsr(continuous = true)
+        val sink = FakeSink()
+        val bus = AudioBus(sink)
+        val e = engine(asr, sink, bus)
+        var heard = ""
+        var failures = 0
+        e.onUtterance = { heard = it }
+        e.onListenFailed = { failures++ }
+
+        e.start()
+        e.pause()
+        asr.final("旧会话的结果")
+        asr.error("旧会话的错误")
+
+        assertEquals("", heard)
+        assertEquals(0, failures)
+        assertEquals(VoiceEngine.State.IDLE, e.state)
+    }
+
+    @Test
+    fun releaseCancelsGuardAndIgnoresLateCallbacks() {
+        val asr = FakeAsr(continuous = true)
+        val sink = FakeSink()
+        val bus = AudioBus(sink)
+        val delayed = ManualPost()
+        val e = engine(asr, sink, bus, delayed::post)
+        var heard = ""
+        var failures = 0
+        e.onUtterance = { heard = it }
+        e.onListenFailed = { failures++ }
+
+        e.start()
+        bus.speak(SpeechRequest("沿中山路走八百米，然后左转", SpeechPriority.ROUTE, Vibrate.NONE))
+        asr.partial("停一下")
+        e.release()
+        delayed.run()
+        sink.finish()
+        bus.speak(SpeechRequest("释放后的播报", SpeechPriority.ROUTE, Vibrate.NONE))
+        asr.final("释放后的旧结果")
+        asr.error("释放后的旧错误")
+
+        assertEquals(1, asr.starts)
+        assertEquals(1, asr.released)
+        assertEquals("", heard)
+        assertEquals(0, failures)
+        assertEquals(VoiceEngine.State.IDLE, e.state)
+    }
+
+    @Test
+    fun explicitStartAfterReleaseBeginsNewSession() {
+        val asr = FakeAsr(continuous = true)
+        val bus = AudioBus(FakeSink())
+        val e = engine(asr, bus = bus)
+
+        e.start()
+        e.release()
+        e.start()
+
+        assertEquals(2, asr.starts)
+        assertEquals(1, asr.released)
+        assertTrue(e.isListening)
     }
 
     @Test

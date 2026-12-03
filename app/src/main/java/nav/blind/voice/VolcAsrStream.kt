@@ -53,6 +53,8 @@ class VolcAsrStream(
     @Volatile
     private var degraded = false
 
+    private val stateLock = Any()
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         // 说话间隙可能很长，读超时不能短，否则会把正常的静音当成断线
@@ -61,30 +63,30 @@ class VolcAsrStream(
         .build()
 
     @Volatile
-    private var socket: WebSocket? = null
-
-    @Volatile
     private var recorder: AudioRecord? = null
 
+    private val captureLock = Any()
     private var captureThread: Thread? = null
     private val capturing = AtomicBoolean(false)
     private val seenSegments = HashSet<Int>()
     private val reader = VolcFrameReader()
 
-    /** 已经开了连接、正在收音。 */
-    @Volatile
-    private var running = false
+    private val lifecycle = VolcConnectionLifecycle(
+        onCaptureStart = { token -> startCapture(token) },
+        onCaptureStop = { stopCapture() }
+    )
 
     override fun start() {
-        if (degraded) {
-            fallback.start()
-            return
+        synchronized(stateLock) {
+            if (degraded) {
+                fallback.start()
+                return
+            }
+            val token = lifecycle.begin() ?: return
+            seenSegments.clear()
+            reader.reset()
+            connect(token)
         }
-        if (running) return
-        running = true
-        seenSegments.clear()
-        reader.reset()
-        connect()
     }
 
     override fun stop() {
@@ -92,40 +94,42 @@ class VolcAsrStream(
             fallback.stop()
             return
         }
-        if (!running) return
-        running = false
-        stopCapture()
-        finishStream()
+        val stopped = lifecycle.stop() ?: return
+        finishStream(stopped.socket)
     }
 
     override fun release() {
-        running = false
-        stopCapture()
-        try {
-            socket?.close(NORMAL_CLOSE, "release")
-        } catch (_: Exception) {
-        }
-        socket = null
+        val stopped = lifecycle.stop()
+        closeSocket(stopped?.socket, "release")
         fallback.release()
     }
 
     // ---- 连接 ----
 
-    private fun connect() {
+    private fun connect(token: Long) {
         val request = Request.Builder()
             .url(url)
             .addHeader("X-Api-Key", apiKey)
             .addHeader("X-Api-Resource-Id", resourceId)
             .addHeader("X-Api-Connect-Id", UUID.randomUUID().toString())
             .build()
-        socket = client.newWebSocket(request, listener)
+        val ws = try {
+            client.newWebSocket(request, listener)
+        } catch (e: Exception) {
+            fail("识别连接失败：${e.message}", token = token)
+            return
+        }
+        if (!lifecycle.attach(token, ws)) {
+            closeSocket(ws, "stale")
+        }
     }
 
     private val listener = object : WebSocketListener() {
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            if (!running) {
-                webSocket.close(NORMAL_CLOSE, "stale")
+            val token = lifecycle.onOpen(webSocket)
+            if (token == null) {
+                closeSocket(webSocket, "stale")
                 return
             }
             val config = VolcAsrReply.buildConfig(sampleRate = SAMPLE_RATE)
@@ -133,38 +137,42 @@ class VolcAsrStream(
                 VolcFrameCodec.fullClientRequest(config.toByteArray(Charsets.UTF_8)).toByteString()
             )
             if (!ok) {
-                fail("识别请求发送失败")
+                fail("识别请求发送失败", webSocket)
                 return
             }
-            startCapture()
+            lifecycle.startCapture(token)
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+            if (!lifecycle.isCurrent(webSocket)) return
             // 服务端会把一帧拆成多条消息，必须先过增量读取器
-            reader.feed(bytes.toByteArray()).forEach { decoded -> handleFrame(decoded) }
+            reader.feed(bytes.toByteArray()).forEach { decoded -> handleFrame(decoded, webSocket) }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (!lifecycle.isCurrent(webSocket)) return
             val code = response?.code ?: 0
             val detail = response?.message?.takeIf { it.isNotBlank() }
             if (code == 401 || code == 403) {
                 // Key 不对或服务没开通：这一轮没法常驻，退回系统识别，别把功能整死
-                degrade("识别服务不可用（HTTP $code）")
+                degrade("识别服务不可用（HTTP $code）", webSocket)
                 return
             }
-            if (!running) return
-            fail(detail ?: t.message ?: t.javaClass.simpleName)
+            fail(detail ?: t.message ?: t.javaClass.simpleName, webSocket)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (!running || degraded) return
-            fail("识别连接已关闭（$code）")
+            if (!lifecycle.isCurrent(webSocket) || degraded) return
+            fail("识别连接已关闭（$code）", webSocket)
         }
     }
 
-    private fun handleFrame(decoded: VolcFrame) {
+    private fun handleFrame(decoded: VolcFrame, webSocket: WebSocket) {
         if (decoded.msgType == VolcProtocol.MsgType.ERROR) {
-            fail("识别错误 ${decoded.errorCode}: ${String(decoded.payload, Charsets.UTF_8).take(120)}")
+            fail(
+                "识别错误 ${decoded.errorCode}: ${String(decoded.payload, Charsets.UTF_8).take(120)}",
+                webSocket
+            )
             return
         }
         if (decoded.msgType != VolcProtocol.MsgType.FULL_SERVER_RESPONSE) return
@@ -173,38 +181,49 @@ class VolcAsrStream(
         val finals = VolcAsrReply.newDefinite(reply, seenSegments)
         if (finals.isNotEmpty()) {
             post {
+                if (!lifecycle.isCurrent(webSocket)) return@post
                 finals.forEach { text -> onFinal?.invoke(text) }
             }
             return
         }
         if (reply.text.isNotBlank()) {
             val text = reply.text
-            post { onPartial?.invoke(text) }
+            post {
+                if (lifecycle.isCurrent(webSocket)) onPartial?.invoke(text)
+            }
         }
     }
 
     // ---- 采集 ----
 
-    private fun startCapture() {
-        if (!capturing.compareAndSet(false, true)) return
-        captureThread = Thread({ captureLoop() }, "volc-asr").apply {
-            priority = Thread.NORM_PRIORITY + 1
-            start()
+    private fun startCapture(token: Long): Boolean {
+        return synchronized(captureLock) {
+            if (!lifecycle.isTokenActive(token)) return@synchronized false
+            if (!capturing.compareAndSet(false, true)) return@synchronized false
+            val thread = Thread({ captureLoop(token) }, "volc-asr").apply {
+                priority = Thread.NORM_PRIORITY + 1
+            }
+            captureThread = thread
+            thread.start()
+            true
         }
     }
 
     private fun stopCapture() {
         capturing.set(false)
+        val thread = synchronized(captureLock) {
+            captureThread.also { captureThread = null }
+        }
         try {
             recorder?.stop()
         } catch (_: Exception) {
         }
+        if (thread === Thread.currentThread()) return
         try {
-            captureThread?.join(600)
+            thread?.join(600)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
-        captureThread = null
         try {
             recorder?.release()
         } catch (_: Exception) {
@@ -212,14 +231,15 @@ class VolcAsrStream(
         recorder = null
     }
 
-    private fun captureLoop() {
+    private fun captureLoop(token: Long) {
+        val thread = Thread.currentThread()
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
         if (minBuf <= 0) {
-            fail("麦克风不可用")
+            fail("麦克风不可用", token = token)
             return
         }
         val rec = try {
@@ -231,33 +251,37 @@ class VolcAsrStream(
                 maxOf(minBuf * 2, CHUNK_BYTES * 2)
             )
         } catch (_: SecurityException) {
-            fail("需要麦克风权限才能使用语音输入")
+            fail("需要麦克风权限才能使用语音输入", token = token)
             return
         } catch (e: Exception) {
-            fail("麦克风打不开：${e.message}")
+            fail("麦克风打不开：${e.message}", token = token)
             return
         }
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
             rec.release()
-            fail("麦克风初始化失败")
+            fail("麦克风初始化失败", token = token)
+            return
+        }
+        if (!lifecycle.isTokenActive(token)) {
+            rec.release()
             return
         }
         recorder = rec
         val buf = ByteArray(CHUNK_BYTES)
         try {
             rec.startRecording()
-            while (capturing.get()) {
+            while (capturing.get() && lifecycle.isTokenActive(token)) {
                 val n = rec.read(buf, 0, buf.size)
                 if (n <= 0) continue
-                val ws = socket ?: break
+                val ws = lifecycle.currentSocket() ?: break
+                if (!lifecycle.isTokenActive(token)) break
                 val pcm = if (n == buf.size) buf else buf.copyOf(n)
                 val frame = VolcFrameCodec.audioFrame(pcm)
                 if (!ws.send(frame.toByteString())) break
             }
         } catch (e: Exception) {
-            if (capturing.get()) fail("采集失败：${e.message}")
+            if (lifecycle.isTokenActive(token)) fail("采集失败：${e.message}", token = token)
         } finally {
-            capturing.set(false)
             try {
                 rec.stop()
             } catch (_: Exception) {
@@ -267,47 +291,60 @@ class VolcAsrStream(
             } catch (_: Exception) {
             }
             if (recorder === rec) recorder = null
+            synchronized(captureLock) {
+                if (captureThread === thread) {
+                    captureThread = null
+                    capturing.set(false)
+                }
+            }
         }
     }
 
     /** 发负序号包告诉服务端“这段说完了”，再正常关连接。 */
-    private fun finishStream() {
-        val ws = socket ?: return
+    private fun finishStream(ws: WebSocket?) {
+        if (ws == null) return
         try {
             ws.send(
                 VolcFrameCodec.audioFrame(ByteArray(0), last = true).toByteString()
             )
-            ws.close(NORMAL_CLOSE, "stop")
         } catch (_: Exception) {
         }
-        socket = null
+        closeSocket(ws, "stop")
     }
 
     // ---- 降级与上报 ----
 
     /** 服务端明确不给用：切系统识别，剩下的交给上层兜。 */
-    private fun degrade(reason: String) {
-        if (degraded) return
-        Log.w(TAG, "degrade to system asr: $reason")
-        degraded = true
-        running = false
-        stopCapture()
-        try {
-            socket?.close(NORMAL_CLOSE, "degrade")
-        } catch (_: Exception) {
+    private fun degrade(reason: String, webSocket: WebSocket) {
+        synchronized(stateLock) {
+            if (degraded) return
+            val stopped = lifecycle.stopIfCurrent(webSocket) ?: return
+            Log.w(TAG, "degrade to system asr: $reason")
+            degraded = true
+            closeSocket(stopped.socket, "degrade")
+            fallback.onPartial = { onPartial?.invoke(it) }
+            fallback.onFinal = { onFinal?.invoke(it) }
+            fallback.onError = { onError?.invoke(it) }
+            post { onError?.invoke(reason) }
         }
-        socket = null
-        fallback.onPartial = { onPartial?.invoke(it) }
-        fallback.onFinal = { onFinal?.invoke(it) }
-        fallback.onError = { onError?.invoke(it) }
+    }
+
+    private fun fail(reason: String, webSocket: WebSocket? = null, token: Long? = null) {
+        val stopped = when {
+            webSocket != null -> lifecycle.stopIfCurrent(webSocket)
+            token != null -> lifecycle.stopIfToken(token)
+            else -> lifecycle.stop()
+        } ?: return
+        closeSocket(stopped.socket, "fail")
         post { onError?.invoke(reason) }
     }
 
-    private fun fail(reason: String) {
-        if (!running) return
-        running = false
-        stopCapture()
-        post { onError?.invoke(reason) }
+    private fun closeSocket(ws: WebSocket?, reason: String) {
+        if (ws == null) return
+        try {
+            ws.close(NORMAL_CLOSE, reason)
+        } catch (_: Exception) {
+        }
     }
 
     companion object {
@@ -319,3 +356,107 @@ class VolcAsrStream(
         private const val NORMAL_CLOSE = 1000
     }
 }
+
+/**
+ * 火山连接与采集的代次守卫。
+ *
+ * OkHttp 的旧连接可能在新会话开始后才回调 onOpen。只靠共享的 running 布尔值会让
+ * 旧连接误启动新会话的录音，因此这里同时校验会话代次和具体的 WebSocket 身份。
+ * 这类状态不依赖 Android，可以在本地 JVM 测试里直接回归启动/停止次数。
+ */
+internal class VolcConnectionLifecycle(
+    private val onCaptureStart: (Long) -> Boolean,
+    private val onCaptureStop: () -> Unit
+) {
+    private val lock = Any()
+    private var running = false
+    private var generation = 0L
+    private var socket: WebSocket? = null
+    private var captureGeneration: Long? = null
+
+    /** 只有空闲时成功开始才返回新代次；重复 start 返回 null。 */
+    fun begin(): Long? = synchronized(lock) {
+        if (running) {
+            null
+        } else {
+            running = true
+            generation++
+            socket = null
+            captureGeneration = null
+            generation
+        }
+    }
+
+    /** 把 newWebSocket 的返回值挂到对应代次；已完成或已过期的连接会被拒绝。 */
+    fun attach(token: Long, webSocket: WebSocket): Boolean = synchronized(lock) {
+        if (!running || token != generation) {
+            false
+        } else {
+            socket = webSocket
+            true
+        }
+    }
+
+    /** onOpen 只接受当前代次、当前 WebSocket。 */
+    fun onOpen(webSocket: WebSocket): Long? = synchronized(lock) {
+        if (running && socket === webSocket) generation else null
+    }
+
+    /** 配置帧发送成功后启动采集；同一代次重复回调不会重复启动。 */
+    fun startCapture(token: Long): Boolean {
+        synchronized(lock) {
+            if (!running || token != generation || socket == null || captureGeneration == token) {
+                return false
+            }
+            val started = onCaptureStart(token)
+            if (started) captureGeneration = token
+            return started
+        }
+    }
+
+    fun isTokenActive(token: Long): Boolean = synchronized(lock) {
+        running && token == generation
+    }
+
+    fun isCurrent(webSocket: WebSocket): Boolean = synchronized(lock) {
+        running && socket === webSocket
+    }
+
+    fun currentSocket(): WebSocket? = synchronized(lock) { socket }
+
+    /** 关闭当前会话并返回它的连接；没有采集时不产生多余的 stop 计数。 */
+    fun stop(): VolcStopResult? = stopWhere { true }
+
+    /** 只停止指定连接，旧连接晚到的失败回调不能误停新会话。 */
+    fun stopIfCurrent(webSocket: WebSocket): VolcStopResult? = stopWhere {
+        socket === webSocket
+    }
+
+    /** 只停止指定代次，连接建立失败与采集失败走这里。 */
+    fun stopIfToken(token: Long): VolcStopResult? = stopWhere {
+        token == generation
+    }
+
+    private fun stopWhere(predicate: () -> Boolean): VolcStopResult? {
+        val stopped = synchronized(lock) {
+            if (!running || !predicate()) {
+                null
+            } else {
+                val previousSocket = socket
+                val stopCapture = captureGeneration == generation
+                running = false
+                generation++
+                socket = null
+                captureGeneration = null
+                VolcStopResult(previousSocket, stopCapture)
+            }
+        } ?: return null
+        if (stopped.stoppedCapture) onCaptureStop()
+        return stopped
+    }
+}
+
+internal data class VolcStopResult(
+    val socket: WebSocket?,
+    val stoppedCapture: Boolean
+)

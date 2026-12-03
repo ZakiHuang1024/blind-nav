@@ -10,6 +10,9 @@ import org.junit.Test
 /**
  * DecisionEngine 行为测试。
  * 2026-12-02 按 P0-2（同帧多候选、灯不提前记账）和 P0-3（升级绕过去重）改写。
+ *
+ * 公交/卡车大框的工程假设：无可信 distanceM 时，可见框高 >= 80% 作为独立近障证据；
+ * 不生成米数，不随 obstacleNearM 改变；侧方沿用关键障碍策略，中央框在同类候选中优先。
  */
 class DecisionEngineTest {
 
@@ -163,6 +166,123 @@ class DecisionEngineTest {
         )
         assertNotNull(a)
         assertTrue(a!!.text.startsWith("左前方"))
+    }
+
+    @Test
+    fun unmeasuredBusOrTruckAtLargeFrameThreshold_isEmergencyWithoutFakeMeters() {
+        for (label in listOf("bus", "truck")) {
+            val a = DecisionEngine().decide(
+                DecisionInput(listOf(det(label, height = 0.8f)), null, false, 1000)
+            )
+            assertNotNull(a)
+            assertEquals(Severity.EMERGENCY, a!!.severity)
+            assertEquals(Band.NEAR, a.band)
+            assertEquals(Vibrate.LONG, a.vibrate)
+            assertTrue(a.text.contains("近处"))
+            assertFalse(a.text.contains("米"))
+        }
+    }
+
+    @Test
+    fun largeVehicleFrameThreshold_isInclusive_andUsesVisibleHeightWhenTruncated() {
+        val below = DecisionEngine().decide(
+            DecisionInput(listOf(det("bus", height = 0.79f)), null, false, 1000)
+        )
+        assertEquals(Severity.CRITICAL, below!!.severity)
+        assertEquals(Band.WARN, below.band)
+
+        val atThreshold = DecisionEngine().decide(
+            DecisionInput(listOf(det("truck", height = 0.8f)), null, false, 1000)
+        )
+        assertEquals(Severity.EMERGENCY, atThreshold!!.severity)
+
+        // 原始框高 0.9，但顶部有 0.1 在画面外；可见高度正好是 0.8。
+        val truncated = Detection(
+            label = "bus",
+            confidence = 0.9f,
+            bbox = Bbox(left = 0.4f, top = -0.1f, right = 0.6f, bottom = 0.8f)
+        )
+        val truncatedOut = DecisionEngine().decide(
+            DecisionInput(listOf(truncated), null, false, 1000)
+        )
+        assertEquals(Severity.EMERGENCY, truncatedOut!!.severity)
+        assertFalse(truncatedOut.text.contains("米"))
+    }
+
+    @Test
+    fun nonDefaultNearThreshold_largeVehicleGeometryRemainsEmergency() {
+        val a = DecisionEngine(obstacleNearM = 2.1f).decide(
+            DecisionInput(listOf(det("truck", height = 0.8f)), null, false, 1000)
+        )
+        assertEquals(Severity.EMERGENCY, a!!.severity)
+    }
+
+    @Test
+    fun largeVehicleSmallMediumAndFarFrames_keepExistingWarnAndSilenceBands() {
+        fun severityAt(height: Float): Severity? = DecisionEngine().decide(
+            DecisionInput(listOf(det("truck", height = height)), null, false, 1000)
+        )?.severity
+
+        assertEquals(Severity.CRITICAL, severityAt(0.5f))  // 2.1 / 0.5 = 4.2 米
+        assertEquals(Severity.CRITICAL, severityAt(0.7f))  // 2.1 / 0.7 = 3 米
+        assertNull(severityAt(0.39f))                      // 约 5.38 米，不进入注意带
+    }
+
+    @Test
+    fun trustedDistance_winsOverLargeVehicleVisualFallback() {
+        val measuredWarn = det("bus", height = 0.9f).copy(distanceM = 2.5f)
+        val warn = DecisionEngine().decide(
+            DecisionInput(listOf(measuredWarn), null, false, 1000)
+        )
+        assertEquals(Severity.CRITICAL, warn!!.severity)
+        assertEquals(Band.WARN, warn.band)
+
+        val measuredNear = det("truck", height = 0.2f).copy(distanceM = 1.4f)
+        val near = DecisionEngine().decide(
+            DecisionInput(listOf(measuredNear), null, false, 1000)
+        )
+        assertEquals(Severity.EMERGENCY, near!!.severity)
+        assertTrue(near.text.contains("1 米"))
+    }
+
+    @Test
+    fun largeVehicleFallback_doesNotChangeOtherCategoryCalibration() {
+        val out = DecisionEngine().decideAll(
+            DecisionInput(
+                listOf(
+                    det("car", height = 0.5f),       // 1.1 / 0.5 = 2.2 米
+                    det("person", height = 0.5f)     // 1.2 / 0.5 = 2.4 米
+                ),
+                null,
+                false,
+                1000
+            )
+        )
+        assertEquals(2, out.size)
+        assertTrue(out.all { it.severity == Severity.CRITICAL })
+        assertTrue(out.all { it.band == Band.WARN })
+    }
+
+    @Test
+    fun largeVehicleSideFrame_remainsEmergencyButCentralSameLabelWinsSelection() {
+        val sideOnly = DecisionEngine().decide(
+            DecisionInput(
+                listOf(det("bus", height = 0.8f, centerX = 0.15f)),
+                null,
+                false,
+                1000
+            )
+        )
+        assertEquals(Severity.EMERGENCY, sideOnly!!.severity)
+        assertTrue(sideOnly.text.startsWith("左前方"))
+
+        val sideFirst = det("truck", height = 0.8f, centerX = 0.15f)
+        val centralSecond = det("truck", height = 0.8f, centerX = 0.5f)
+        val chosen = DecisionEngine().decide(
+            DecisionInput(listOf(sideFirst, centralSecond), null, false, 1000)
+        )
+        assertEquals(Severity.EMERGENCY, chosen!!.severity)
+        assertTrue(chosen.text.startsWith("前方"))
     }
 
     @Test

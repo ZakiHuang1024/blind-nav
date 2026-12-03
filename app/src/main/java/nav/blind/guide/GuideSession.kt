@@ -19,6 +19,10 @@ class GuideSession(
         WALKING, CONFIRM_END, FREE, TAIL
     }
 
+    private enum class RouteState {
+        ACTIVE, REROUTING, SUSPENDED
+    }
+
     /**
      * 播报等级。数字越小越急：
      * EMERGENCY 只给 2 米内障碍和长震动；SAFETY 是灯；PROMPT 是问答；ROUTE 是路线；NOTICE 是提示。
@@ -48,6 +52,7 @@ class GuideSession(
     private var phase = Phase.IDLE
     private var micOk = false
     private var locationOk = false
+    private var listeningPaused = false
 
     private var lastBd: LatLng? = null
     private var lastWgs: LatLng? = null
@@ -62,6 +67,7 @@ class GuideSession(
     private var tracker: RouteTracker? = null
     private var travel = TravelMode.WALK
     private var routePaused = false
+    private var routeState = RouteState.ACTIVE
     private var deviationCount = 0
     private var onPathSince = 0L
 
@@ -106,6 +112,7 @@ class GuideSession(
         resetRuntime()
         this.locationOk = locationOk
         this.micOk = micOk
+        listeningPaused = false
         visionOk = visionProblem == null
         val networkOk = io.hasNetwork()
         if (!networkOk) offlineSaid = true
@@ -142,11 +149,18 @@ class GuideSession(
         phase = Phase.IDLE
         speaking = false
         pending = null
+        listeningPaused = true
         io.stopListen()
     }
 
     fun onHeard(text: String) {
         io.log("heard $text phase=$phase")
+        if (phase == Phase.WALKING && routeState != RouteState.ACTIVE &&
+            Heard.normalize(text).contains("重试")
+        ) {
+            retryRoute()
+            return
+        }
         if (phase == Phase.ROUTING || phase == Phase.TAIL || phase == Phase.IDLE) return
         val cmd = Heard.commandOf(text)
         if (cmd == Command.END && phase != Phase.CONFIRM_END) {
@@ -214,7 +228,11 @@ class GuideSession(
             beginRoute(resume, bd, null)
             return
         }
-        if (accuracyM > 40f || phase != Phase.WALKING || routePaused) return
+        if (accuracyM > 40f || phase != Phase.WALKING || routePaused ||
+            routeState != RouteState.ACTIVE
+        ) {
+            return
+        }
         val t = tracker ?: return
         val quiet = !speaking && pending == null && io.now() - lastSpokenAt >= 10_000L
         val cues = t.onFix(bd, io.now(), accuracyM, travel, quiet)
@@ -300,14 +318,29 @@ class GuideSession(
             offlineSaid = false
             if (wasOffline && locationOk && micOk && (phase == Phase.FREE || phase == Phase.ASK_DEST)) {
                 askDest("有网了。", Vibrate.NONE)
+            } else if (wasOffline && phase == Phase.WALKING &&
+                routeState != RouteState.ACTIVE
+            ) {
+                prompt("有网了，刚才的路线还没有恢复。说继续，重试路线")
             }
             return
         }
-        if (offlineSaid) return
+        val firstNotice = !offlineSaid
         offlineSaid = true
-        if (phase == Phase.WALKING && route != null) {
+        if (phase == Phase.WALKING && route != null &&
+            routeState != RouteState.ACTIVE
+        ) {
+            requestToken++
+            suspendRoute(
+                if (firstNotice) {
+                    "没网了，旧路线提醒已暂停。联网后说继续，重试路线"
+                } else {
+                    null
+                }
+            )
+        } else if (phase == Phase.WALKING && route != null && firstNotice) {
             prompt("没网了，先按刚才的路线走，偏了也先不重算。${visionTail()}")
-        } else if (phase != Phase.IDLE) {
+        } else if (phase != Phase.IDLE && firstNotice) {
             phase = Phase.FREE
             prompt("没网了，先按自由探索走，${visionTail()}")
         }
@@ -323,6 +356,18 @@ class GuideSession(
             say(next, interrupt = false)
             return
         }
+        // 麦克风是否恢复由 VoiceEngine 根据 continuous 和用户闭麦意愿决定。
+    }
+
+    /** 用户显式闭麦。之后的播报仍可继续，但在 resume 前不会再申请开麦。 */
+    fun pause() {
+        listeningPaused = true
+        io.stopListen()
+    }
+
+    /** 用户显式恢复收音。 */
+    fun resume() {
+        listeningPaused = false
         if (canListen()) io.listen()
     }
 
@@ -366,6 +411,7 @@ class GuideSession(
             Phase.ASK_RESUME -> onHeard("继续")
             Phase.CONFIRM -> onHeard("对")
             Phase.CONFIRM_END -> onHeard("确定")
+            Phase.WALKING -> if (routeState != RouteState.ACTIVE) retryRoute()
             else -> Unit
         }
     }
@@ -401,6 +447,7 @@ class GuideSession(
         tracker = null
         travel = TravelMode.WALK
         routePaused = false
+        routeState = RouteState.ACTIVE
         deviationCount = 0
         onPathSince = 0L
         misses = 0
@@ -550,6 +597,10 @@ class GuideSession(
                 prompt("路线先停一下，${visionTail()}")
             }
             Command.RESUME -> {
+                if (routeState != RouteState.ACTIVE) {
+                    retryRoute()
+                    return
+                }
                 routePaused = false
                 if (phase == Phase.WALKING && travel == TravelMode.WAIT) {
                     // P0-1：等灯状态下说“继续走”才真正开始过街，不给绿灯自动放行
@@ -716,6 +767,7 @@ class GuideSession(
         tracker = RouteTracker(planned)
         travel = TravelMode.WALK
         routePaused = false
+        routeState = RouteState.ACTIVE
         deviationCount = 0
         onPathSince = io.now()
         phase = Phase.WALKING
@@ -792,36 +844,115 @@ class GuideSession(
         val place = dest
         if (here == null || place == null) return
         if (!io.hasNetwork()) {
-            onNetwork(false)
+            offlineSaid = true
+            requestToken++
+            suspendRoute("没网了，旧路线提醒已暂停。联网后说继续，重试路线")
             return
         }
         deviationCount++
         onPathSince = 0L
         if (deviationCount >= 3) {
-            routePaused = true
-            prompt("路线不太对，要不要停下来问问路边的人")
+            requestToken++
+            suspendRoute(
+                "路线和位置不太一致，旧路线提醒已暂停。请先停下确认周边，" +
+                    "说继续重试，或结束导航"
+            )
             return
         }
-        prompt("你走偏了，正在重新算路线")
+        requestReroute("你走偏了，正在重新算路线。旧路线提醒已暂停，请先停下")
+    }
+
+    private fun retryRoute() {
+        val message = if (routeState == RouteState.REROUTING) {
+            "重新发起路线计算。旧路线提醒仍暂停，请先停下"
+        } else {
+            "正在重新算路线。旧路线提醒仍暂停，请先停下"
+        }
+        requestReroute(message)
+    }
+
+    private fun requestReroute(message: String) {
+        val here = lastBd
+        val place = dest
+        if (here == null || place == null) {
+            requestToken++
+            suspendRoute("现在位置或目的地不明确，旧路线提醒已暂停。请到室外定位后说继续")
+            return
+        }
+        if (!io.hasNetwork()) {
+            offlineSaid = true
+            requestToken++
+            suspendRoute("没网了，旧路线提醒已暂停。联网后说继续，重试路线")
+            return
+        }
         val token = ++requestToken
+        dropRouteGuidance()
+        routeState = RouteState.REROUTING
+        prompt(message)
         io.route(here, place.point) { outcome ->
-            if (token != requestToken || phase != Phase.WALKING) return@route
+            if (token != requestToken || phase != Phase.WALKING ||
+                routeState != RouteState.REROUTING
+            ) {
+                return@route
+            }
+            if (!io.hasNetwork()) {
+                offlineSaid = true
+                requestToken++
+                suspendRoute("没网了，旧路线提醒已暂停。联网后说继续，重试路线")
+                return@route
+            }
             when (outcome) {
-                is RouteOutcome.Ok -> {
-                    route = outcome.route
-                    pendingRoute = outcome.route
-                    tracker = RouteTracker(outcome.route)
-                    travel = TravelMode.WALK
-                    val line = SpeechText.overview(outcome.route)
-                    lastRouteLine = line
-                    prompt(line)
+                is RouteOutcome.Ok -> adoptReroute(outcome.route)
+                RouteOutcome.Offline -> {
+                    offlineSaid = true
+                    requestToken++
+                    suspendRoute("没网了，旧路线提醒已暂停。联网后说继续，重试路线")
                 }
-                RouteOutcome.Offline -> onNetwork(false)
-                RouteOutcome.TooFar -> prompt("目的地太远，走不到")
-                RouteOutcome.NoBridge -> prompt("目的地在河对面，没桥")
-                is RouteOutcome.Failed -> prompt("重新算路线没成功，先沿当前路直行")
+                RouteOutcome.TooFar -> failReroute("目的地太远，走不到")
+                RouteOutcome.NoBridge -> failReroute("目的地在河对面，没桥")
+                is RouteOutcome.Failed -> failReroute(
+                    "重新算路线没成功，${outcome.reason.ifBlank { "请稍后重试" }}"
+                )
             }
         }
+    }
+
+    private fun adoptReroute(planned: WalkingRoute) {
+        route = planned
+        pendingRoute = planned
+        tracker = RouteTracker(planned)
+        travel = TravelMode.WALK
+        routeState = RouteState.ACTIVE
+        routePaused = false
+        crossingStepIndex = -1
+        onPathSince = io.now()
+        val line = SpeechText.overview(planned)
+        lastRouteLine = line
+        prompt(line)
+    }
+
+    private fun failReroute(reason: String) {
+        requestToken++
+        suspendRoute("$reason。旧路线提醒已暂停，说继续重试，或结束导航")
+    }
+
+    /**
+     * 旧路线一旦不可信，就同时撤掉跟踪器、待播路线句和口头重复入口。
+     * 保留 route 只是为了结束确认和未完成目的地继续存在，不会再用它导航。
+     */
+    private fun suspendRoute(message: String?) {
+        dropRouteGuidance()
+        routeState = RouteState.SUSPENDED
+        if (message != null) prompt(message) else publish()
+    }
+
+    private fun dropRouteGuidance() {
+        routePaused = true
+        tracker = null
+        travel = TravelMode.WALK
+        crossingStepIndex = -1
+        lastRouteLine = null
+        if (pending?.route == true) pending = null
     }
 
     private fun arrive() {
@@ -830,6 +961,7 @@ class GuideSession(
         route = null
         tracker = null
         routePaused = false
+        routeState = RouteState.ACTIVE
         phase = Phase.TAIL
         val token = ++tailToken
         prompt("到了，$name，导航结束", Vibrate.SHORT)
@@ -843,6 +975,7 @@ class GuideSession(
         route = null
         tracker = null
         routePaused = false
+        routeState = RouteState.ACTIVE
         phase = Phase.TAIL
         val token = ++tailToken
         prompt("导航结束", Vibrate.SHORT)
@@ -853,7 +986,14 @@ class GuideSession(
 
     private fun backFromEnd() {
         phase = if (route != null) Phase.WALKING else Phase.FREE
-        prompt(if (route != null) "那继续走" else "那先用自由探索模式走")
+        prompt(
+            when {
+                route == null -> "那先用自由探索模式走"
+                routeState != RouteState.ACTIVE ->
+                    "刚才的路线仍未恢复。说继续重试，或结束导航"
+                else -> "那继续走"
+            }
+        )
     }
 
     /** 给导航画面用，不改路线状态。 */
@@ -964,7 +1104,8 @@ class GuideSession(
         speaking = true
         speakingLevel = item.level
         speakingRoute = item.route
-        io.stopListen()
+        // 先声明会话希望收音，VoiceEngine.onSpoken 才能正确区分半双工与连续流。
+        if (canListen()) io.listen()
         io.log("speak ${item.text}")
         io.speak(item.text, item.vibrate, interrupt, priorityOf(item.level))
         uiHeadline = item.text
@@ -976,6 +1117,11 @@ class GuideSession(
             Phase.ASK_RESUME -> "继续" to "重新说"
             Phase.CONFIRM -> "确认" to "取消"
             Phase.CONFIRM_END -> "确定结束" to "继续走"
+            Phase.WALKING -> when (routeState) {
+                RouteState.ACTIVE -> null to null
+                RouteState.REROUTING -> "重新计算" to "结束导航"
+                RouteState.SUSPENDED -> "重试路线" to "结束导航"
+            }
             else -> null to null
         }
         val places = (Heard.aliases + memory.recentNames()).distinct()
@@ -995,6 +1141,7 @@ class GuideSession(
     }
 
     private fun canListen(): Boolean {
+        if (listeningPaused) return false
         if (!micOk || phase == Phase.TAIL || phase == Phase.IDLE || phase == Phase.ROUTING) return false
         if (!locationOk && phase == Phase.FREE) return false
         return true

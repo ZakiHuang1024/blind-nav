@@ -45,6 +45,8 @@ class VoiceEngine(
     var onLog: ((String) -> Unit)? = null
 
     private var wantListening = false
+    private var micOpen = false
+    private var microphoneEpoch = 0L
     private var bargeSeed = ""
 
     var state: State = State.IDLE
@@ -62,7 +64,10 @@ class VoiceEngine(
 
     /** 会话要求听。重复调用无副作用。 */
     fun start() {
-        wantListening = true
+        if (!wantListening) {
+            wantListening = true
+            microphoneEpoch++
+        }
         if (state == State.LISTENING || state == State.BARGE_PENDING) return
         if (bus.isSpeaking) {
             // 正在播报且后端是半双工：先记下意愿，等播完再开麦
@@ -76,11 +81,10 @@ class VoiceEngine(
 
     /** 会话主动闭麦（用户点了静音、结束导航）。 */
     fun pause() {
-        wantListening = false
-        if (state == State.LISTENING) {
-            asr.stop()
-            transition(State.IDLE)
-        }
+        invalidateListeningWish()
+        stopMicIfOpen()
+        bargeSeed = ""
+        transition(State.IDLE)
     }
 
     fun stopAll() {
@@ -88,20 +92,23 @@ class VoiceEngine(
     }
 
     fun release() {
-        wantListening = false
+        invalidateListeningWish()
+        micOpen = false
+        bargeSeed = ""
         asr.release()
         transition(State.IDLE)
     }
 
     private fun onSpeechStarted(req: SpeechRequest) {
+        if (!wantListening) return
         // 常驻流式后端不关麦：AEC 负责压掉自己的声音，打断交给门
         if (asr.continuous) {
-            if (state == State.LISTENING) return
+            if (micOpen) return
             openMic()
             return
         }
         if (state == State.BARGE_PENDING) return
-        asr.stop()
+        stopMicIfOpen()
         transition(State.SPEAKING)
     }
 
@@ -116,6 +123,7 @@ class VoiceEngine(
     }
 
     private fun handlePartial(raw: String) {
+        if (!wantListening || !micOpen) return
         val text = raw.trim()
         if (text.isEmpty()) return
         val current = bus.current
@@ -133,7 +141,7 @@ class VoiceEngine(
     }
 
     private fun bargeIn(text: String) {
-        if (state == State.BARGE_PENDING) return
+        if (!wantListening || state == State.BARGE_PENDING) return
         onLog?.invoke("barge-in: ${text.take(20)}")
         transition(State.BARGE_PENDING)
         bargeSeed = text
@@ -141,34 +149,55 @@ class VoiceEngine(
         // 立刻停当前这句。stopAll 会回调 onSpeechFinished，上面已用状态挡住
         bus.stopAll()
         // 停止守卫：等 TTS 真停下来（onStop 回来 + 一小段静音）再开麦
+        val guardEpoch = microphoneEpoch
         post(stopGuardMs) {
-            if (state != State.BARGE_PENDING) return@post
+            if (!wantListening || guardEpoch != microphoneEpoch || state != State.BARGE_PENDING) {
+                return@post
+            }
             bargeSeed = ""
             openMic()
         }
     }
 
     private fun handleFinal(raw: String) {
+        if (!wantListening) return
         val text = raw.trim()
         if (text.isEmpty()) return
         onUtterance?.invoke(text)
     }
 
     private fun handleError(reason: String) {
+        if (!wantListening) return
         // 播报期间关麦、或打断时停麦，触发的取消类错误不算故障
         if (state == State.SPEAKING || state == State.BARGE_PENDING) {
             onLog?.invoke("ignore asr error while not listening: $reason")
             return
         }
-        if (!wantListening) return
+        micOpen = false
         transition(State.IDLE)
         onListenFailed?.invoke(reason)
     }
 
     private fun openMic() {
-        if (state == State.LISTENING) return
+        if (!wantListening) return
+        if (micOpen) {
+            transition(State.LISTENING)
+            return
+        }
+        micOpen = true
         transition(State.LISTENING)
         asr.start()
+    }
+
+    private fun stopMicIfOpen() {
+        if (!micOpen) return
+        micOpen = false
+        asr.stop()
+    }
+
+    private fun invalidateListeningWish() {
+        wantListening = false
+        microphoneEpoch++
     }
 
     private fun transition(next: State) {

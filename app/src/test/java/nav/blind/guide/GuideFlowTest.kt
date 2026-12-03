@@ -124,6 +124,56 @@ class GuideFlowTest {
     }
 
     @Test
+    fun navigationSpeechRequestsListeningBeforePlayback_andDoesNotStopIt() {
+        val io = FakeIo()
+        val session = walking(io)
+        session.onSpeechFinished()
+        io.listenCalls = 0
+        io.stopListenCalls = 0
+        io.events.clear()
+
+        session.onSafety(Announcement("前方 3 米 有车", 1, Vibrate.SHORT, io.time))
+
+        assertEquals(1, io.listenCalls)
+        assertEquals(0, io.stopListenCalls)
+        assertEquals(listOf("listen", "speak"), io.events)
+        session.onSpeechFinished()
+        assertEquals(1, io.listenCalls)
+    }
+
+    @Test
+    fun explicitPauseBlocksSpeechAndFinishFromReopeningUntilResume() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.pause()
+        io.listenCalls = 0
+
+        session.repeatLast()
+        session.onSpeechFinished()
+
+        assertEquals(0, io.listenCalls)
+        assertEquals(1, io.stopListenCalls)
+
+        session.resume()
+        assertEquals(1, io.listenCalls)
+    }
+
+    @Test
+    fun newGuideSessionStartClearsPreviousExplicitPause() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.pause()
+        session.abandon()
+        io.listenCalls = 0
+
+        session.start(null, true, true)
+
+        assertEquals(1, io.listenCalls)
+    }
+
+    @Test
     fun wrongAnswer_asksAgain_withoutRestarting() {
         val io = FakeIo()
         val session = GuideSession(io, MapMemory())
@@ -192,6 +242,94 @@ class GuideFlowTest {
         io.time += 9_000
         session.onBd(LatLng(start.lat + 0.0005, start.lng), 8f)
         assertTrue(io.said.any { it.contains("走偏了") })
+    }
+
+    @Test
+    fun rerouteFailure_suspendsOldDirections_andContinueStartsNewRequest() {
+        val io = FakeIo()
+        val session = walking(io)
+        val reroutes = ArrayList<(RouteOutcome) -> Unit>()
+        io.routeResponder = { _, _, done -> reroutes += done }
+
+        val offRoute = deviate(io, session)
+        assertEquals(1, reroutes.size)
+        assertTrue(io.said.last().contains("旧路线提醒已暂停"))
+        assertEquals(null, session.look())
+        assertEquals("重新计算", io.uiStates.last().primaryLabel)
+
+        reroutes[0](RouteOutcome.Failed("服务超时"))
+        assertTrue(io.said.last().contains("服务超时"))
+        assertTrue(io.said.last().contains("说继续重试"))
+        assertEquals("重试路线", io.uiStates.last().primaryLabel)
+
+        val beforeRetry = io.said.size
+        session.onHeard("继续走")
+        assertEquals(2, reroutes.size)
+        assertTrue(io.said.last().contains("正在重新算路线"))
+        assertEquals(null, session.look())
+        assertFalse(io.said.drop(beforeRetry).any { it.contains("左转") })
+        assertFalse(io.said.drop(beforeRetry).any { it.contains("直行") })
+        assertEquals("重新计算", io.uiStates.last().primaryLabel)
+
+        reroutes[1](RouteOutcome.Ok(routeFrom(offRoute, "右转")))
+        assertTrue(io.said.last().contains("右转"))
+        assertTrue(session.look()!!.line.contains("右转"))
+    }
+
+    @Test
+    fun offlineReroute_staysSuspended_untilRetrySucceeds_andNearObstacleStillStops() {
+        val io = FakeIo()
+        val session = walking(io)
+        io.network = false
+
+        val offRoute = deviate(io, session)
+        assertEquals(1, io.routeCalls)
+        assertTrue(io.said.last().contains("没网了"))
+        assertTrue(io.said.last().contains("旧路线提醒已暂停"))
+
+        session.onHeard("继续走")
+        assertEquals(1, io.routeCalls)
+        assertTrue(io.said.last().contains("联网后说继续"))
+
+        session.onSafety(
+            Announcement(
+                "前方 2 米 有人", 1, Vibrate.LONG, io.time,
+                eventId = "obstacle:person", severity = Severity.EMERGENCY, band = Band.NEAR
+            )
+        )
+        assertTrue(io.said.last().startsWith("停一下"))
+        session.onSpeechFinished()
+
+        io.network = true
+        io.routeResponder = { _, _, done ->
+            done(RouteOutcome.Ok(routeFrom(offRoute, "右转")))
+        }
+        session.onNetwork(true)
+        assertEquals("重试路线", io.uiStates.last().primaryLabel)
+        session.primaryAction()
+        assertEquals(2, io.routeCalls)
+        assertTrue(io.said.last().contains("右转"))
+    }
+
+    @Test
+    fun overlappingReroutes_ignoreLateSuccessFromTheSupersededRequest() {
+        val io = FakeIo()
+        val session = walking(io)
+        val reroutes = ArrayList<(RouteOutcome) -> Unit>()
+        io.routeResponder = { _, _, done -> reroutes += done }
+
+        val offRoute = deviate(io, session)
+        session.onHeard("重试路线")
+        assertEquals(2, reroutes.size)
+
+        reroutes[1](RouteOutcome.Ok(routeFrom(offRoute, "右转")))
+        val acceptedLine = session.look()!!.line
+        assertTrue(acceptedLine.contains("右转"))
+
+        val beforeLateCallback = io.said.size
+        reroutes[0](RouteOutcome.Ok(routeFrom(offRoute, "左转")))
+        assertEquals(acceptedLine, session.look()!!.line)
+        assertFalse(io.said.drop(beforeLateCallback).any { it.contains("左转") })
     }
 
     @Test
@@ -347,6 +485,29 @@ class GuideFlowTest {
         session.onHeard("对")
         return session
     }
+
+    private fun deviate(io: FakeIo, session: GuideSession): LatLng {
+        val start = LatLng(39.9, 116.4)
+        val offRoute = LatLng(start.lat + 0.0005, start.lng)
+        session.onBd(start, 8f)
+        io.time += 1_000
+        session.onBd(offRoute, 8f)
+        io.time += 9_000
+        session.onBd(offRoute, 8f)
+        return offRoute
+    }
+
+    private fun routeFrom(start: LatLng, instruction: String): WalkingRoute {
+        val end = LatLng(start.lat, start.lng + 0.01)
+        val step = RouteStep(
+            instruction = "走600米，然后$instruction",
+            distanceM = 600,
+            start = start,
+            end = end,
+            path = listOf(start, end)
+        )
+        return WalkingRoute(600, 9 * 60, listOf(step), end)
+    }
 }
 
 private class MapMemory : GuideMemory {
@@ -368,6 +529,12 @@ private class FakeIo : GuideIo {
     var scripted: Dest? = null
     var understandCalls = 0
     var heardWgs: LatLng? = null
+    var routeCalls = 0
+    var routeResponder: ((LatLng, LatLng, (RouteOutcome) -> Unit) -> Unit)? = null
+    val uiStates = ArrayList<GuideUi>()
+    var listenCalls = 0
+    var stopListenCalls = 0
+    val events = ArrayList<String>()
 
     override fun understand(utterance: String, wgs: LatLng?, bd: LatLng?, done: (Dest) -> Unit) {
         understandCalls++
@@ -376,12 +543,20 @@ private class FakeIo : GuideIo {
     }
 
     override fun speak(text: String, vibrate: Vibrate, interrupt: Boolean) {
+        events += "speak"
         said += text
         interrupts += interrupt
     }
 
-    override fun listen() = Unit
-    override fun stopListen() = Unit
+    override fun listen() {
+        listenCalls++
+        events += "listen"
+    }
+
+    override fun stopListen() {
+        stopListenCalls++
+        events += "stopListen"
+    }
     override fun hasNetwork(): Boolean = network
     override fun now(): Long = time
 
@@ -390,6 +565,12 @@ private class FakeIo : GuideIo {
     }
 
     override fun route(from: LatLng, to: LatLng, done: (RouteOutcome) -> Unit) {
+        routeCalls++
+        val responder = routeResponder
+        if (responder != null) {
+            responder(from, to, done)
+            return
+        }
         val end = if (crossing) LatLng(from.lat + 0.0003, from.lng) else LatLng(from.lat, from.lng + 0.01)
         val step = RouteStep(
             instruction = if (crossing) "过马路" else "走800米，然后左转",
@@ -401,6 +582,10 @@ private class FakeIo : GuideIo {
         )
         val meters = if (crossing) 40 else 1200
         done(RouteOutcome.Ok(WalkingRoute(meters, 18 * 60, listOf(step), end)))
+    }
+
+    override fun onUi(state: GuideUi) {
+        uiStates += state
     }
 
     override fun schedule(delayMs: Long, block: () -> Unit) = Unit
