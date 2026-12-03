@@ -19,6 +19,7 @@ jobs:
       - name: Verify bundled model
         run: sha256sum --check gradle/model.sha256
       - name: Install Android SDK components
-        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0'
       - name: Run lint, unit tests and build preview
         run: ./gradlew --no-daemon lintDebug testDebugUnitTest assembleDebug
