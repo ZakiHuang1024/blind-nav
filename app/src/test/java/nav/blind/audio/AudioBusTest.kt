@@ -61,6 +61,58 @@ class AudioBusTest {
     private fun req(text: String, priority: SpeechPriority) = SpeechRequest(text, priority)
 
     @Test
+    fun navigationUsesDeviceWhileSceneAnswersUseConfiguredCloud() {
+        val local = FakeSink()
+        val cloud = FakeSink()
+        val bus = AudioBus(local, cloud)
+        bus.speak(SpeechRequest("去公园", SpeechPriority.DIALOG, navigation = true))
+        local.finish()
+        bus.speak(req("眼前有一张桌子", SpeechPriority.DIALOG))
+        assertEquals(listOf("去公园"), local.spoken)
+        assertEquals(listOf("眼前有一张桌子"), cloud.spoken)
+    }
+
+    @Test
+    fun failedDeviceNavigationTriesCloudOnceAndPreservesSafety() {
+        val local = FakeSink()
+        val cloud = FakeSink()
+        val bus = AudioBus(local, cloud)
+        var errors = 0
+        bus.speak(SpeechRequest("改去海边", SpeechPriority.DIALOG, navigation = true), onError = { errors++ })
+        local.fail("缺中文语音")
+        cloud.fail("服务不可用")
+        assertEquals(listOf("改去海边"), local.spoken)
+        assertEquals(listOf("改去海边"), cloud.spoken)
+        assertEquals(1, errors)
+        bus.speak(SpeechRequest("停一下", SpeechPriority.EMERGENCY, navigation = true))
+        local.fail("引擎错误")
+        assertEquals(1, cloud.spoken.size)
+    }
+
+    @Test
+    fun newerNavigationPromptCancelsOnlyItsOwnObsoleteSpeech() {
+        val local = FakeSink()
+        val cloud = FakeSink()
+        val bus = AudioBus(local, cloud)
+        fun prompt(text: String) = SpeechRequest(text, SpeechPriority.DIALOG, navigation = true)
+        bus.speak(prompt("选择地点"))
+        val oldDone = local.onDone
+        bus.speak(prompt("确认新路线"), replaceNavigation = true)
+        oldDone?.invoke()
+        assertEquals("确认新路线", bus.current?.text)
+        bus.speak(req("近处有车", SpeechPriority.EMERGENCY))
+        bus.speak(req("场景问答", SpeechPriority.DIALOG))
+        bus.speak(prompt("旧路线"))
+        bus.speak(prompt("新路线"), replaceNavigation = true)
+        assertEquals("近处有车", bus.current?.text)
+        local.finish()
+        assertEquals("场景问答", bus.current?.text)
+        cloud.finish()
+        assertEquals("新路线", bus.current?.text)
+        assertFalse(local.spoken.contains("旧路线"))
+    }
+
+    @Test
     fun safetyNeverGoesToCloud_evenWhenCloudIsReady() {
         val local = FakeSink()
         val cloud = FakeSink()

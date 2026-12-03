@@ -15,10 +15,11 @@ data class SpeechRequest(
     val priority: SpeechPriority,
     val vibrate: Vibrate = Vibrate.NONE,
     val interruptible: Boolean = priority.interruptibleByVoice,
-    val validUntilMs: Long = Long.MAX_VALUE
+    val validUntilMs: Long = Long.MAX_VALUE,
+    val navigation: Boolean = false
 ) {
     fun expired(now: Long): Boolean = now > validUntilMs
 
     fun matches(other: SpeechRequest): Boolean =
-        text == other.text && priority == other.priority
+        text == other.text && priority == other.priority && navigation == other.navigation
 }

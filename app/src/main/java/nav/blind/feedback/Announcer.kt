@@ -7,11 +7,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
+import nav.blind.BuildConfig
 import nav.blind.decision.Announcement
 import nav.blind.decision.ObjectLabels
 import nav.blind.decision.Vibrate
@@ -100,9 +100,7 @@ class Announcer(context: Context) : TextToSpeech.OnInitListener {
         val languageReady =
             r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
         ttsReady = languageReady || voiceSelected
-        if (ttsReady) {
-            applySystemSpeechRateIfAvailable()
-        }
+        // 不传自定义速率，由 Android TTS 服务读取用户设置的百分比。
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) = Unit
             override fun onDone(utteranceId: String?) = finish(utteranceId, null)
@@ -203,6 +201,8 @@ class Announcer(context: Context) : TextToSpeech.OnInitListener {
         onDone = cue.done
         onError = cue.failed
         val spoken = ObjectLabels.spokenChinese(cue.text)
+        // 与系统事件 tts_speak_success 的 audio_latency 对照；调试记录不含目的地。
+        if (BuildConfig.DEBUG) Log.d(TAG, "local submit id=$id chars=${spoken.length}")
         val ok = try {
             tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, id)
         } catch (e: Exception) {
@@ -277,22 +277,6 @@ class Announcer(context: Context) : TextToSpeech.OnInitListener {
             }
         }
         return false
-    }
-
-    /** App 暂无自有语速偏好时，沿用系统 TTS 设置；读不到就保留引擎默认值。 */
-    private fun applySystemSpeechRateIfAvailable() {
-        val configured = try {
-            Settings.Secure.getString(
-                appContext.contentResolver,
-                Settings.Secure.TTS_DEFAULT_RATE
-            )?.toFloatOrNull()
-        } catch (e: Exception) {
-            Log.w(TAG, "read system speech rate failed", e)
-            null
-        }
-        if (configured != null && configured.isFinite() && configured > 0f) {
-            tts.setSpeechRate(configured)
-        }
     }
 
     private fun Voice.toOption(): TtsVoiceOption = TtsVoiceOption(

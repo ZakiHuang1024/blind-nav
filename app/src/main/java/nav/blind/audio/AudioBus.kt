@@ -27,7 +27,9 @@ class AudioBus(
         val req: SpeechRequest,
         val done: () -> Unit,
         val error: (String) -> Unit
-    )
+    ) {
+        var usedLocal = false
+    }
 
     private class Active(val entry: Entry, val sink: SpeechSink)
 
@@ -65,9 +67,13 @@ class AudioBus(
         req: SpeechRequest,
         onDone: () -> Unit = {},
         onError: (String) -> Unit = {},
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        replaceNavigation: Boolean = false
     ) {
         if (req.text.isBlank() || req.expired(now)) return
+        // 用户已经选择或改口。只淘汰导航会话的旧提示，保留安全和场景问答。
+        val replacing = replaceNavigation && req.navigation && !req.priority.isSafety
+        if (replacing) pending.removeAll { it.req.navigation && !it.req.priority.isSafety }
         // 同一句同样的等级正在念，不重复起头
         if (active?.entry?.req?.matches(req) == true) return
 
@@ -80,6 +86,12 @@ class AudioBus(
             return
         }
         when {
+            replacing && cur.entry.req.navigation && !cur.entry.req.priority.isSafety -> {
+                cut()
+                enqueue(entry, now)
+                nextOrIdle()
+            }
+            replacing -> enqueue(entry, now)
             // 更急的抢话：旧的安全/路线项作废，但已经等待的紧急项必须保留。
             req.priority.rank < cur.entry.req.priority.rank -> {
                 pending.removeAll {
@@ -166,7 +178,7 @@ class AudioBus(
     }
 
     private fun chooseSink(req: SpeechRequest): SpeechSink {
-        if (!req.priority.cloudAllowed) return local
+        if (!req.priority.cloudAllowed || (req.navigation && local.ready)) return local
         // 一次真实云端失败后本次会话保持离线，避免每句都先等一次超时。
         if (fellBack) return local
         val c = cloud ?: return local
@@ -190,6 +202,7 @@ class AudioBus(
     }
 
     private fun deliver(entry: Entry, sink: SpeechSink) {
+        if (sink === local) entry.usedLocal = true
         focus.acquire()
         val id = ++token
         active = Active(entry, sink)
@@ -215,7 +228,16 @@ class AudioBus(
         if (id != token) return
         val a = active ?: return
         active = null
-        if (a.sink !== local && a.entry.req.priority.cloudAllowed && local.ready && reason.isNotBlank()) {
+        val req = a.entry.req
+        if (req.navigation && req.priority.cloudAllowed && a.sink === local &&
+            !fellBack && cloud?.ready == true && !req.expired(System.currentTimeMillis())
+        ) {
+            deliver(a.entry, cloud)
+            return
+        }
+        // 本地失败后如果云端也失败，直接报告，避免两条通道来回重试。
+        if (a.sink !== local && a.entry.usedLocal) fellBack = true
+        if (a.sink !== local && !a.entry.usedLocal && req.priority.cloudAllowed && local.ready && reason.isNotBlank()) {
             // 云端念不出来：立刻退回本地，别让用户以为话已经说完了
             startOnLocal(a.entry, reason)
             return

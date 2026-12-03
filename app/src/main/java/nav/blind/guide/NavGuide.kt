@@ -325,7 +325,7 @@ class NavGuide(
                 main.post { if (running) session.onSpeechFinished() }
                 return
             }
-            svc.speak(text, vibrate, interrupt, priority, onDone = {
+            svc.speak(text, vibrate, interrupt, priority, navigation = true, onDone = {
                 if (running) session.onSpeechFinished()
             }, onError = { reason ->
                 // P0-4：念不出来不能当念完了，得让用户知道只剩震动

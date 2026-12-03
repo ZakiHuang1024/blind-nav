@@ -373,7 +373,8 @@ class NavService : Service() {
         interrupt: Boolean,
         priority: SpeechPriority,
         onDone: () -> Unit = {},
-        onError: (String) -> Unit = {}
+        onError: (String) -> Unit = {},
+        navigation: Boolean = false
     ) {
         val bus = audioBus
         if (bus == null) {
@@ -385,10 +386,12 @@ class NavService : Service() {
                 text = text,
                 priority = priority,
                 vibrate = vibrate,
-                interruptible = priority.interruptibleByVoice
+                interruptible = priority.interruptibleByVoice,
+                navigation = navigation
             ),
             onDone = onDone,
-            onError = onError
+            onError = onError,
+            replaceNavigation = interrupt && navigation
         )
     }
 
