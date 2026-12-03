@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bn_background">#071014</color>
+    <color name="bn_background_deep">#030709</color>
+    <color name="bn_surface">#122026</color>
+    <color name="bn_surface_high">#193138</color>
+    <color name="bn_surface_tint">#10302F</color>
+    <color name="bn_outline">#526B73</color>
+    <color name="bn_outline_strong">#6EDCD1</color>
+    <color name="bn_text_primary">#F7FBFC</color>
+    <color name="bn_text_secondary">#C8D7DB</color>
+    <color name="bn_text_muted">#9EB1B6</color>
+    <color name="bn_accent">#6CE5D8</color>
+    <color name="bn_on_accent">#00201E</color>
+    <color name="bn_accent_container">#163B39</color>
+    <color name="bn_navigation">#0B5EAB</color>
+    <color name="bn_navigation_high">#166DBD</color>
+    <color name="bn_navigation_low">#084A87</color>
+    <color name="bn_on_navigation">#FFFFFF</color>
+    <color name="bn_warning">#FFD27A</color>
+    <color name="bn_warning_container">#3B2A0B</color>
+    <color name="bn_on_warning">#FFF1C8</color>
+    <color name="bn_danger">#D91C3D</color>
+    <color name="bn_on_danger">#FFFFFF</color>
+    <color name="bn_scrim">#D9061014</color>
+    <color name="bn_scrim_soft">#B3061014</color>
+    <color name="bn_transparent">#00000000</color>
+</resources>

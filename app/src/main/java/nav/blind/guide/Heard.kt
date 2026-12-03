@@ -1,21 +1,25 @@
 package nav.blind.guide
 
-/** 语音指令只认文档里列的那几句，其余当没听清。 */
+/** 中文地点与短回答解析。命令词保持严格，澄清阶段允许自然说法。 */
 object Heard {
 
     val aliases = listOf("家", "公司", "菜市场", "地铁站")
 
     fun normalize(raw: String): String {
-        return raw.replace(Regex("[。！？，、,.!\\?\\s]"), "").trim()
+        return raw.replace(Regex("[。！？，、,.!\\?：:；;\\s]"), "").trim()
     }
 
     fun confirm(raw: String): Confirm {
         val s = normalize(raw)
         return when {
-            s.contains("不对") || s.contains("不是") -> Confirm.NO
-            s.contains("换一个") || s.contains("换个") -> Confirm.SWITCH
-            s.contains("取消") -> Confirm.CANCEL
-            s == "对" || s == "对的" || s == "对啊" || s == "嗯对" -> Confirm.YES
+            s.contains("取消") || s.contains("不去了") || s.contains("结束") -> Confirm.CANCEL
+            s.contains("不对") || s.contains("不是") || s.contains("错了") -> Confirm.NO
+            s.contains("换一个") || s.contains("换个") || s.contains("换一家") ||
+                s.contains("另一家") || s.contains("重新找") || s.contains("再找") ->
+                Confirm.SWITCH
+            s in CONFIRM_YES || s.contains("就是这里") ||
+                s.contains("就这个") || s.contains("这个可以") ||
+                s.contains("走吧") || s.contains("没问题") -> Confirm.YES
             else -> Confirm.UNCLEAR
         }
     }
@@ -34,35 +38,175 @@ object Heard {
     }
 
     fun choice(raw: String): Int? {
-        val s = normalize(raw)
+        val s = normalize(raw).removeSuffix("吧").removeSuffix("啊").removeSuffix("呀")
         return when {
-            s == "1" || s == "一" || s == "壹" || s.contains("第一") -> 1
-            s == "2" || s == "二" || s.contains("第二") -> 2
+            s == "1" || s == "一" || s == "壹" ||
+                CHOICE_FIRST.any { s == it || hasChoicePrefix(s, it) } -> 1
+            s == "2" || s == "二" || s == "贰" ||
+                CHOICE_SECOND.any { s == it || hasChoicePrefix(s, it) } -> 2
             else -> null
         }
     }
 
     fun destinationOf(raw: String): Dest {
-        var s = normalize(raw)
+        var s = trimRequestTail(stripRequest(normalize(raw)))
         if (s.isEmpty()) return Dest.Empty
-        val prefixes = listOf("我要去", "我想去", "帮我去", "导航到", "带我去", "去往", "前往", "我去", "去", "到")
-        for (prefix in prefixes) {
-            if (s.startsWith(prefix)) {
-                s = s.removePrefix(prefix)
-                break
-            }
-        }
+        s = s
+            .removePrefix("离我最近的")
+            .removePrefix("离我最近")
+            .removePrefix("最近的那家")
+            .removePrefix("最近的")
+            .removePrefix("附近的那家")
+            .removePrefix("附近的")
+        if (s.isEmpty()) return Dest.Empty
         if (s.startsWith("我") && s.removePrefix("我") in aliases) {
             s = s.removePrefix("我")
+        }
+        if (s.startsWith("我回") && s.removePrefix("我回") in aliases) {
+            s = s.removePrefix("我回")
+        }
+        if (s.startsWith("回") && s.removePrefix("回") in aliases) {
+            s = s.removePrefix("回")
         }
         if (s.isEmpty()) return Dest.Empty
         if (isVague(s)) return Dest.Vague
         val name = if (FILLER.any { s.contains(it) }) withoutFiller(s) else s
         if (name in aliases) return Dest.Alias(name)
-        return Dest.Query(name)
+        val nearest = normalize(raw).let {
+            it.contains("最近") || it.contains("附近") || it.contains("离我近")
+        }
+        return Dest.Query(name, nearest)
+    }
+
+    /** 明确说了“带我去/想去/导航到”等换目的地请求时返回地点。 */
+    fun destinationRequestOf(raw: String): Dest? {
+        val s = normalize(raw)
+        if (!hasRequestIntent(s)) return null
+        val destination = destinationOf(raw)
+        if (destination is Dest.Query && destination.text in CONTEXT_ONLY) return null
+        return destination.takeIf { it is Dest.Query || it is Dest.Alias }
+    }
+
+    /** 从“不是那家，我想去……”或“换成……”里提取纠正后的地点。 */
+    fun replacementDestinationOf(raw: String): Dest? {
+        val s = normalize(raw)
+        if (CORRECTION_CUES.none { s.contains(it) }) return null
+        if (!hasReplacementIntent(s)) return null
+        var target = s
+        var stripped = true
+        while (stripped) {
+            stripped = false
+            for (prefix in CORRECTION_PREFIXES) {
+                if (target.startsWith(prefix)) {
+                    target = target.removePrefix(prefix)
+                    stripped = true
+                    break
+                }
+            }
+        }
+        target = trimRequestTail(stripRequest(target))
+        if (target.isEmpty()) return null
+        return destinationOf(target).takeIf { it is Dest.Query || it is Dest.Alias }
+    }
+
+    private fun hasReplacementIntent(raw: String): Boolean {
+        var rest = raw
+        for (negative in listOf("不是", "不对", "错了")) {
+            if (rest.contains(negative)) {
+                rest = rest.replaceFirst(negative, "")
+                break
+            }
+        }
+        return hasRequestIntent(rest) || REPLACEMENT_MARKERS.any { rest.contains(it) }
+    }
+
+    private fun stripRequest(s: String): String {
+        var bestStart = -1
+        var bestLength = 0
+        for (marker in REQUEST_MARKERS) {
+            val at = s.indexOf(marker)
+            if (at < 0) continue
+            if (bestStart == -1 || at < bestStart ||
+                (at == bestStart && marker.length > bestLength)
+            ) {
+                bestStart = at
+                bestLength = marker.length
+            }
+        }
+        var body = if (bestStart >= 0) s.substring(bestStart + bestLength) else s
+        while (body.startsWith("去") || body.startsWith("到") || body.startsWith("往")) {
+            body = body.drop(1)
+        }
+        return body
+    }
+
+    private fun hasRequestIntent(s: String): Boolean {
+        if (REQUEST_MARKERS.any { s.contains(it) }) return true
+        return s.startsWith("去") || s.startsWith("到") || s.startsWith("往")
+    }
+
+    private fun hasChoicePrefix(raw: String, choice: String): Boolean {
+        if (!raw.endsWith(choice)) return false
+        val prefix = raw.removeSuffix(choice)
+        return prefix in setOf("选", "就", "要", "我要", "想要", "我要选", "我选", "是")
+    }
+
+    private fun trimRequestTail(raw: String): String {
+        var s = raw
+        var changed = true
+        while (changed) {
+            changed = false
+            for (tail in REQUEST_TAILS) {
+                if (s.endsWith(tail)) {
+                    s = s.dropLast(tail.length)
+                    changed = true
+                    break
+                }
+            }
+        }
+        return s
     }
 
     private val FILLER = listOf("前面", "旁边", "附近", "那个", "这边", "那边")
+    private val REQUEST_MARKERS = listOf(
+        "能不能带我去", "可不可以带我去", "可以带我去", "能带我去", "能否带我去",
+        "麻烦带我去", "请带我去", "帮我导航到", "导航到", "导航去",
+        "能不能去", "可不可以去", "可以去", "能去", "能否去", "麻烦去", "请去",
+        "带我去", "带我回", "领我去", "送我去", "送我回", "我想去", "我想回",
+        "我要去", "我要回", "我想找", "我要找", "想去", "要去", "去往", "前往"
+    )
+    private val REQUEST_TAILS = listOf(
+        "可以吗", "行吗", "好吗", "谢谢你", "谢谢", "拜托", "吗", "嘛", "呢", "吧"
+    )
+    private val CORRECTION_CUES = listOf(
+        "不是", "不对", "错了", "换一个", "换个", "换一家", "另一家",
+        "改成", "改为", "换成", "换到", "而是"
+    )
+    private val CORRECTION_PREFIXES = listOf(
+        "不是那家", "不是这家", "不是这个", "不是那里", "不是这里", "不是",
+        "不对", "错了", "换一家", "换一个", "换个", "另一家",
+        "改成", "改为", "换成", "换到", "而是", "是"
+    )
+    private val REPLACEMENT_MARKERS = listOf(
+        "我想去", "我要去", "想去", "要去", "带我去", "导航到", "前往",
+        "改成", "改为", "换成", "换到", "而是", "是"
+    )
+    private val CONFIRM_YES = setOf(
+        "对", "对的", "对啊", "对呀", "嗯", "嗯嗯", "嗯对", "是", "是的",
+        "好", "好的", "好呀", "好嘞", "行", "可以", "可以啊", "走吧", "走",
+        "开始", "开始吧", "没问题", "确定", "确认",
+        "就是这里", "就这里", "就这个", "去这里"
+    )
+    private val CHOICE_FIRST = setOf(
+        "第一个", "第1个", "第一项", "第一家", "第一家店", "头一个"
+    )
+    private val CHOICE_SECOND = setOf(
+        "第二个", "第2个", "第二项", "第二家", "第二家店", "后一个"
+    )
+    private val CONTEXT_ONLY = setOf(
+        "这里", "那里", "这里吧", "那里吧", "这个地方", "那个地方",
+        "这家", "那家", "这家店", "那家店", "这个", "那个"
+    )
 
     private fun isVague(s: String): Boolean {
         if (FILLER.none { s.contains(it) }) return false

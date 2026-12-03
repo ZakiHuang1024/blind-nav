@@ -13,12 +13,25 @@ import kotlin.math.abs
 class GuideFlowTest {
 
     @Test
-    fun confirm_onlyAcceptsTheFourAnswers() {
+    fun confirm_acceptsShortYes_andQuestionsStayUnclear() {
         assertEquals(Confirm.YES, Heard.confirm("对"))
+        assertEquals(Confirm.YES, Heard.confirm("嗯"))
+        assertEquals(Confirm.YES, Heard.confirm("走吧"))
         assertEquals(Confirm.NO, Heard.confirm("不对"))
         assertEquals(Confirm.SWITCH, Heard.confirm("换一个"))
         assertEquals(Confirm.CANCEL, Heard.confirm("取消"))
         assertEquals(Confirm.UNCLEAR, Heard.confirm("也许吧"))
+        assertEquals(Confirm.UNCLEAR, Heard.confirm("对吧"))
+        assertEquals(Confirm.UNCLEAR, Heard.confirm("这个对吗"))
+    }
+
+    @Test
+    fun choice_requiresASelectionExpression_notAPlaceStartingWithSecond() {
+        assertEquals(2, Heard.choice("第二个"))
+        assertEquals(2, Heard.choice("第二个吧"))
+        assertEquals(2, Heard.choice("我选第二个"))
+        assertTrue(Heard.choice("第二医院") == null)
+        assertTrue(Heard.choice("第二家医院") == null)
     }
 
     @Test
@@ -26,6 +39,21 @@ class GuideFlowTest {
         assertTrue(Heard.destinationOf("去前面那个超市") is Dest.Vague)
         assertEquals("沃尔玛", (Heard.destinationOf("去前面那个沃尔玛") as Dest.Query).text)
         assertEquals("家", (Heard.destinationOf("去我家") as Dest.Alias).name)
+        assertEquals("家", (Heard.destinationOf("带我回家") as Dest.Alias).name)
+        assertEquals("沃尔玛", (Heard.destinationOf("能带我去沃尔玛吗") as Dest.Query).text)
+        assertEquals("肯德基", (
+            Heard.replacementDestinationOf("不是那家，我想去肯德基") as Dest.Query
+        ).text)
+        assertEquals("第二医院", (Heard.destinationOf("第二医院") as Dest.Query).text)
+        assertEquals(
+            "中山路往东门",
+            (Heard.destinationOf("中山路往东门") as Dest.Query).text
+        )
+        assertEquals("东到西巷", (Heard.destinationOf("东到西巷") as Dest.Query).text)
+        assertEquals("西去街", (Heard.destinationOf("西去街") as Dest.Query).text)
+        assertTrue(Heard.destinationRequestOf("中山路往东门") == null)
+        assertTrue(Heard.destinationRequestOf("东到西巷") == null)
+        assertTrue(Heard.destinationRequestOf("西去街") == null)
     }
 
     @Test
@@ -71,7 +99,7 @@ class GuideFlowTest {
         session.start(null, true, true)
         session.onBd(LatLng(39.9, 116.4), 8f)
         session.onHeard("去前面那个超市")
-        assertTrue(io.said.last().contains("具体名字"))
+        assertTrue(io.said.last().contains("不够具体"))
     }
 
     @Test
@@ -83,6 +111,96 @@ class GuideFlowTest {
         session.onHeard("沃尔玛")
         assertEquals(30.27, io.heardWgs!!.lat, 0.0001)
         assertEquals(120.15, io.heardWgs!!.lng, 0.0001)
+    }
+
+    @Test
+    fun initialDestination_waitsForFirstFix_withoutAskingAgain() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+
+        session.start(
+            visionProblem = null,
+            locationOk = true,
+            micOk = false,
+            initialDestination = "能带我去沃尔玛吗"
+        )
+
+        assertEquals(1, io.understandCalls)
+        assertEquals(0, io.searchCalls)
+        assertTrue(io.said.last().contains("定位还没好"))
+        assertFalse(io.said.any { it.contains("你想去哪里") })
+
+        session.onSafety(Announcement("前方 2 米 有人", 1, Vibrate.LONG, io.time))
+        assertTrue(io.said.last().startsWith("停一下"))
+        session.onSpeechFinished()
+
+        io.time += 500
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        assertEquals(1, io.searchCalls)
+        assertTrue(io.said.last().contains("沃尔玛"))
+        assertTrue(io.said.last().contains("确认就点去这里"))
+        assertEquals("去这里", io.uiStates.last().primaryLabel)
+    }
+
+    @Test
+    fun noMicrophone_withoutPrefill_offersTextEntry_andButtonConfirmation() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, false)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+
+        assertTrue(io.said.last().contains("请输入地名"))
+        assertFalse(io.said.any { it.contains("自由探索") })
+        assertTrue(io.uiStates.last().showDestination)
+
+        session.submitDestination("能带我去沃尔玛吗")
+        assertTrue(io.said.last().contains("确认就点去这里"))
+        assertEquals("去这里", io.uiStates.last().primaryLabel)
+
+        session.primaryAction()
+        assertTrue(io.said.last().contains("全程"))
+    }
+
+    @Test
+    fun enableMicrophone_opensListeningForCurrentSessionOnly() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, false)
+        session.submitDestination("能带我去沃尔玛吗")
+        assertEquals(0, io.listenCalls)
+
+        session.enableMicrophone()
+        assertEquals(1, io.listenCalls)
+
+        session.abandon()
+        io.listenCalls = 0
+        session.start(null, true, false)
+        assertEquals(0, io.listenCalls)
+    }
+
+    @Test
+    fun missingLocation_orNetwork_staysExplicit_withInitialText() {
+        val noLocation = FakeIo()
+        val noLocationSession = GuideSession(noLocation, MapMemory())
+        noLocationSession.start(
+            null,
+            locationOk = false,
+            micOk = false,
+            initialDestination = "能带我去沃尔玛吗"
+        )
+        assertTrue(noLocation.said.last().contains("定位权限"))
+        assertEquals(0, noLocation.understandCalls)
+
+        val offline = FakeIo().apply { network = false }
+        val offlineSession = GuideSession(offline, MapMemory())
+        offlineSession.start(
+            null,
+            locationOk = true,
+            micOk = false,
+            initialDestination = "能带我去沃尔玛吗"
+        )
+        assertTrue(offline.said.last().contains("没联网"))
+        assertEquals(0, offline.understandCalls)
     }
 
     @Test
@@ -116,11 +234,132 @@ class GuideFlowTest {
         session.start(null, true, true)
         session.onBd(LatLng(39.9, 116.4), 8f)
         session.onHeard("沃尔玛")
-        assertTrue(io.said.last().contains("对吗"))
+        assertTrue(io.said.last().contains("带你去"))
         assertTrue(io.said.last().contains("沃尔玛"))
         session.onHeard("对")
         assertTrue(io.said.last().contains("全程"))
         assertTrue(io.said.last().contains("左转"))
+    }
+
+    @Test
+    fun naturalCandidateSelection_acceptsSecond_withoutConfusingSecondHospital() {
+        val io = FakeIo()
+        io.places = listOf(
+            Place("沃尔玛一店", "一号店", LatLng(39.91, 116.41)),
+            Place("沃尔玛二店", "二号店", LatLng(39.92, 116.42))
+        )
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        session.onHeard("能带我去沃尔玛吗")
+
+        assertTrue(io.said.last().contains("第一个"))
+        session.onHeard("第二个")
+        assertTrue(io.said.last().contains("沃尔玛二店"))
+    }
+
+    @Test
+    fun confirmationCorrection_usesTheNewPlace_andQuestionDoesNotDepart() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        session.start(null, true, true, initialDestination = "带我去沃尔玛")
+        assertTrue(io.said.last().contains("沃尔玛"))
+
+        session.onHeard("这个对吗")
+        assertTrue(io.said.last().contains("我没听清"))
+        assertEquals(1, io.routeCalls)
+
+        io.places = listOf(Place("肯德基", "中山路 9 号", LatLng(39.93, 116.43)))
+        session.onHeard("不是那家，我想去肯德基")
+        assertTrue(io.said.last().contains("肯德基"))
+        assertFalse(io.said.last().contains("带你去沃尔玛"))
+    }
+
+    @Test
+    fun shortConfirmation_startsNavigation() {
+        val io = FakeIo()
+        val session = GuideSession(io, MapMemory())
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        session.start(null, true, true, initialDestination = "能带我去沃尔玛吗")
+
+        session.onHeard("走吧")
+        assertTrue(io.said.last().contains("全程"))
+    }
+
+    @Test
+    fun failedSearch_recoversWithNaturalReplacement() {
+        val io = FakeIo().apply { places = emptyList() }
+        val session = GuideSession(io, MapMemory())
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        session.start(null, true, true, initialDestination = "带我去沃尔玛")
+
+        assertTrue(io.said.last().contains("没找到沃尔玛"))
+        io.places = listOf(Place("肯德基", "中山路 9 号", LatLng(39.93, 116.43)))
+        session.onHeard("能带我去肯德基吗")
+        assertTrue(io.said.last().contains("肯德基"))
+    }
+
+    @Test
+    fun searchServiceFailure_reportsReason_withoutNameMissFallback() {
+        val io = FakeIo()
+        io.searchResponder = { _, _, done ->
+            done(SearchOutcome.Failed("地图服务尚未开通，请稍后再试"))
+        }
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+
+        repeat(3) {
+            session.onHeard("沃尔玛")
+            assertTrue(io.said.last().contains("地图服务尚未开通"))
+            assertFalse(io.said.last().contains("没找到"))
+            assertFalse(io.said.last().contains("更具体"))
+        }
+
+        assertEquals(3, io.searchCalls)
+        assertFalse(io.said.last().contains("自由探索"))
+        assertTrue(io.uiStates.last().showDestination)
+    }
+
+    @Test
+    fun searchAndRouteStages_useDistinctHeadlines() {
+        val io = FakeIo()
+        val searches = ArrayList<(SearchOutcome) -> Unit>()
+        val routes = ArrayList<(RouteOutcome) -> Unit>()
+        io.searchResponder = { _, _, done -> searches += done }
+        io.routeResponder = { _, _, done -> routes += done }
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, true)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+
+        session.onHeard("沃尔玛")
+        assertEquals("正在查找…", io.uiStates.last().headline)
+        assertFalse(io.uiStates.any { it.headline == "正在算路线" })
+
+        searches[0](SearchOutcome.Found(io.places))
+        assertEquals("正在算路线", io.uiStates.last().headline)
+        assertEquals(1, routes.size)
+    }
+
+    @Test
+    fun noTranscription_candidateAndConfirm_reallyOfferInputFields() {
+        val io = FakeIo()
+        io.places = listOf(
+            Place("沃尔玛一店", "一号店", LatLng(39.91, 116.41)),
+            Place("沃尔玛二店", "二号店", LatLng(39.92, 116.42))
+        )
+        val session = GuideSession(io, MapMemory())
+        session.start(null, true, false)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        session.submitDestination("能带我去沃尔玛吗")
+
+        assertTrue(io.said.last().contains("输入新的地点"))
+        assertTrue(io.uiStates.last().showDestination)
+
+        session.chooseIndex(2)
+        assertTrue(io.said.last().contains("输入新的地点"))
+        assertTrue(io.uiStates.last().showDestination)
     }
 
     @Test
@@ -181,7 +420,7 @@ class GuideFlowTest {
         session.onBd(LatLng(39.9, 116.4), 8f)
         session.onHeard("沃尔玛")
         session.onHeard("不对")
-        assertTrue(io.said.last().contains("你要去哪里"))
+        assertTrue(io.said.last().contains("你想去哪里"))
     }
 
     @Test
@@ -530,6 +769,8 @@ private class FakeIo : GuideIo {
     var understandCalls = 0
     var heardWgs: LatLng? = null
     var routeCalls = 0
+    var searchCalls: Int = 0
+    var searchResponder: ((String, LatLng, (SearchOutcome) -> Unit) -> Unit)? = null
     var routeResponder: ((LatLng, LatLng, (RouteOutcome) -> Unit) -> Unit)? = null
     val uiStates = ArrayList<GuideUi>()
     var listenCalls = 0
@@ -561,6 +802,12 @@ private class FakeIo : GuideIo {
     override fun now(): Long = time
 
     override fun search(query: String, near: LatLng, done: (SearchOutcome) -> Unit) {
+        searchCalls++
+        val responder = searchResponder
+        if (responder != null) {
+            responder(query, near, done)
+            return
+        }
         done(if (places.isEmpty()) SearchOutcome.NotFound else SearchOutcome.Found(places))
     }
 

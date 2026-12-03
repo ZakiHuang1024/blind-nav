@@ -88,6 +88,10 @@ class NavGuide(
         if (running) session.silence()
     }
 
+    fun enableMicrophone() {
+        if (running) session.enableMicrophone()
+    }
+
     fun repeatLast() {
         if (running) session.repeatLast()
     }
@@ -158,7 +162,13 @@ class NavGuide(
         ProtectionState.STOPPED -> "已停止"
     }
 
-    fun begin(cameraGranted: Boolean, modelReady: Boolean, locationGranted: Boolean, micGranted: Boolean) {
+    fun begin(
+        cameraGranted: Boolean,
+        modelReady: Boolean,
+        locationGranted: Boolean,
+        micGranted: Boolean,
+        initialDestination: String? = null
+    ) {
         if (running) return
         running = true
         val vision = when {
@@ -175,7 +185,8 @@ class NavGuide(
             visionProblem = vision,
             locationOk = locationGranted,
             micOk = micGranted && recognizer,
-            micProblem = if (micGranted && !recognizer) "这台手机没有语音识别，听不到你说话" else null
+            micProblem = if (micGranted && !recognizer) "这台手机没有语音识别，听不到你说话" else null,
+            initialDestination = initialDestination
         )
     }
 

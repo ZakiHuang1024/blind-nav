@@ -34,7 +34,7 @@ data class ProtectionSnapshot(
         ProtectionState.NO_FRAMES -> "三秒没有画面，障碍检测停了"
         ProtectionState.INFERENCE_FAILED -> "障碍识别连续出错，先稳一点走"
         ProtectionState.TTS_FAILED -> "语音播报用不了，只能靠震动"
-        ProtectionState.ASR_FAILED -> "语音识别用不了，先说清去哪"
+        ProtectionState.ASR_FAILED -> "语音输入暂时用不了，可以用屏幕上的按钮操作"
         ProtectionState.STOPPED -> "障碍检测已停止"
     }
 }
@@ -44,7 +44,7 @@ class ProtectionHealth(
     private val errorLimit: Int = 3
 ) {
     @Volatile
-    var snapshot: ProtectionSnapshot = ProtectionSnapshot(ProtectionState.STOPPED, "未启动", 0L)
+    var snapshot: ProtectionSnapshot = ProtectionSnapshot(ProtectionState.STOPPED, "未请求相机", 0L)
         private set
 
     /** 状态变化回调；进来了就说明变了，不用自己再去重。 */
@@ -62,6 +62,7 @@ class ProtectionHealth(
 
     val isProtectionActive: Boolean get() = snapshot.state == ProtectionState.ACTIVE
 
+    /** 导航相机真正开始请求后才进入保护运行态。 */
     @Synchronized
     fun start(now: Long) {
         started = true
@@ -151,8 +152,9 @@ class ProtectionHealth(
     }
 
     private fun recompute(now: Long) {
+        // 未请求相机时只记录模型/音频故障，不改变对外保护状态。
+        if (!started) return
         when {
-            !started -> set(ProtectionState.STOPPED, "已停止", now)
             modelMissing -> set(ProtectionState.MODEL_FAILED, "模型没装好", now)
             cameraBlocked -> set(ProtectionState.CAMERA_BLOCKED, "相机被挡住", now)
             noFrames -> set(ProtectionState.NO_FRAMES, "没有画面", now)

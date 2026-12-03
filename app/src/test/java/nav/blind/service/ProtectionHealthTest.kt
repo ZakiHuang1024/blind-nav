@@ -12,6 +12,33 @@ import org.junit.Test
 class ProtectionHealthTest {
 
     @Test
+    fun beforeCameraRequest_staysStoppedThroughWatchdog() {
+        val health = ProtectionHealth(noFrameTimeoutMs = 3_000)
+        var changes = 0
+        health.onChanged = { changes++ }
+
+        health.tick(100_000)
+
+        assertEquals(ProtectionState.STOPPED, health.snapshot.state)
+        assertEquals("未请求相机", health.snapshot.detail)
+        assertFalse(health.isProtectionActive)
+        assertEquals(0, changes)
+    }
+
+    @Test
+    fun cameraRequestedWithoutAnyFrame_degradesAtThreshold() {
+        val health = ProtectionHealth(noFrameTimeoutMs = 3_000)
+        health.start(1_000)
+        assertEquals(ProtectionState.ACTIVE, health.snapshot.state)
+
+        health.tick(3_999)
+        assertEquals(ProtectionState.ACTIVE, health.snapshot.state)
+
+        health.tick(4_001)
+        assertEquals(ProtectionState.NO_FRAMES, health.snapshot.state)
+    }
+
+    @Test
     fun modelMissing_neverActive() {
         val health = ProtectionHealth()
         health.start(0)
@@ -20,6 +47,20 @@ class ProtectionHealthTest {
         health.tick(100_000)
         assertFalse(health.isProtectionActive)
         assertEquals(ProtectionState.MODEL_FAILED, health.snapshot.state)
+    }
+
+    @Test
+    fun modelFailureBeforeCameraRequest_isReportedOnlyAfterMonitoringStarts() {
+        val health = ProtectionHealth()
+        var changes = 0
+        health.onChanged = { changes++ }
+        health.onModelMissing(10)
+        assertEquals(ProtectionState.STOPPED, health.snapshot.state)
+        assertEquals(0, changes)
+
+        health.start(20)
+        assertEquals(ProtectionState.MODEL_FAILED, health.snapshot.state)
+        assertEquals(1, changes)
     }
 
     @Test
@@ -78,6 +119,22 @@ class ProtectionHealthTest {
 
         health.onTtsOk(21)                        // 已经是正常，不重复通知
         assertEquals(base + 2, changes)
+    }
+
+    @Test
+    fun audioFailuresBeforeCameraRequest_arePreservedForLaterHealthReport() {
+        val tts = ProtectionHealth()
+        tts.onTtsFailed(10)
+        assertEquals(ProtectionState.STOPPED, tts.snapshot.state)
+        tts.start(20)
+        assertEquals(ProtectionState.TTS_FAILED, tts.snapshot.state)
+
+        val asr = ProtectionHealth()
+        asr.onAsrFailed(10)
+        assertEquals(ProtectionState.STOPPED, asr.snapshot.state)
+        asr.start(20)
+        assertEquals(ProtectionState.ASR_FAILED, asr.snapshot.state)
+        assertEquals("语音输入暂时用不了，可以用屏幕上的按钮操作", asr.snapshot.spoken())
     }
 
     @Test

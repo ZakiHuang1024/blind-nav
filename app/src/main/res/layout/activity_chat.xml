@@ -1,80 +1,127 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@android:color/black">
+    android:background="@color/bn_background_deep">
 
     <androidx.camera.view.PreviewView
         android:id="@+id/previewView"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
         android:focusable="false"
         android:importantForAccessibility="no"
         app:implementationMode="compatible"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
         app:scaleType="fillCenter" />
+
+    <View
+        android:layout_width="0dp"
+        android:layout_height="220dp"
+        android:background="@drawable/bg_camera_scrim_top"
+        android:importantForAccessibility="no"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <View
+        android:layout_width="0dp"
+        android:layout_height="340dp"
+        android:background="@drawable/bg_camera_scrim_bottom"
+        android:importantForAccessibility="no"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/btnBack"
         style="@style/Widget.BlindNav.Quiet"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="top|start"
-        android:layout_marginStart="16dp"
-        android:layout_marginTop="28dp"
+        android:layout_marginStart="20dp"
+        android:layout_marginTop="20dp"
         android:contentDescription="@string/chat_back"
-        android:text="@string/chat_back" />
+        android:maxLines="1"
+        android:text="@string/chat_back"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
 
-    <TextView
-        android:id="@+id/hintLine"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:layout_marginStart="24dp"
-        android:layout_marginEnd="24dp"
-        android:layout_marginBottom="156dp"
-        android:background="@drawable/bg_capsule"
-        android:contentDescription="@string/qa_look_hint"
-        android:focusable="true"
-        android:gravity="center"
-        android:minHeight="72dp"
-        android:paddingStart="18dp"
-        android:paddingTop="12dp"
-        android:paddingEnd="18dp"
-        android:paddingBottom="12dp"
-        android:text="@string/qa_look_hint"
-        android:textColor="@android:color/white"
-        android:textSize="22sp" />
+    <ScrollView
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_marginStart="20dp"
+        android:layout_marginTop="16dp"
+        android:layout_marginEnd="20dp"
+        android:layout_marginBottom="16dp"
+        android:clipToPadding="false"
+        android:fadeScrollbars="true"
+        android:fillViewport="true"
+        android:scrollbars="vertical"
+        app:layout_constraintBottom_toTopOf="@id/btnAsk"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/btnBack">
 
-    <TextView
-        android:id="@+id/answerLine"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:layout_marginStart="24dp"
-        android:layout_marginEnd="24dp"
-        android:layout_marginBottom="156dp"
-        android:background="@drawable/bg_capsule"
-        android:focusable="true"
-        android:gravity="center"
-        android:minHeight="72dp"
-        android:paddingStart="18dp"
-        android:paddingTop="14dp"
-        android:paddingEnd="18dp"
-        android:paddingBottom="14dp"
-        android:textColor="@android:color/white"
-        android:textSize="32sp"
-        android:visibility="gone" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="bottom"
+            android:orientation="vertical"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp">
+
+            <TextView
+                android:id="@+id/hintLine"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_capsule"
+                android:breakStrategy="high_quality"
+                android:contentDescription="@string/qa_look_hint"
+                android:focusable="true"
+                android:gravity="start|center_vertical"
+                android:minHeight="72dp"
+                android:paddingStart="18dp"
+                android:paddingTop="14dp"
+                android:paddingEnd="18dp"
+                android:paddingBottom="14dp"
+                android:text="@string/qa_look_hint"
+                android:textAlignment="viewStart"
+                android:textColor="@color/bn_text_primary"
+                android:textSize="22sp" />
+
+            <TextView
+                android:id="@+id/answerLine"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_capsule"
+                android:breakStrategy="high_quality"
+                android:focusable="true"
+                android:gravity="start|center_vertical"
+                android:minHeight="72dp"
+                android:paddingStart="18dp"
+                android:paddingTop="16dp"
+                android:paddingEnd="18dp"
+                android:paddingBottom="16dp"
+                android:textAlignment="viewStart"
+                android:textColor="@color/bn_text_primary"
+                android:textSize="28sp"
+                android:visibility="gone" />
+        </LinearLayout>
+    </ScrollView>
 
     <ImageButton
         android:id="@+id/btnAsk"
-        android:layout_width="96dp"
-        android:layout_height="96dp"
-        android:layout_gravity="bottom|center_horizontal"
+        android:layout_width="104dp"
+        android:layout_height="104dp"
         android:layout_marginBottom="28dp"
         android:background="@drawable/bg_mic"
         android:contentDescription="@string/qa_mic"
-        android:padding="24dp"
-        android:src="@drawable/ic_mic" />
-
-</FrameLayout>
+        android:padding="26dp"
+        android:src="@drawable/ic_mic"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
+</androidx.constraintlayout.widget.ConstraintLayout>

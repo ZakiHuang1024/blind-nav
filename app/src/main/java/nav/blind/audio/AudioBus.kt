@@ -108,7 +108,7 @@ class AudioBus(
         pending.clear()
         cut()
         focus.release()
-        onIdle?.invoke()
+        onIdle?.let(::notify)
     }
 
     /** 只停当前这句、保留队列。 */
@@ -155,7 +155,7 @@ class AudioBus(
             if (sink === local) {
                 active = null
                 focus.release()
-                entry.error("语音引擎没准备好")
+                notify { entry.error("语音引擎没准备好") }
                 nextOrIdle()
                 return
             }
@@ -167,6 +167,8 @@ class AudioBus(
 
     private fun chooseSink(req: SpeechRequest): SpeechSink {
         if (!req.priority.cloudAllowed) return local
+        // 一次真实云端失败后本次会话保持离线，避免每句都先等一次超时。
+        if (fellBack) return local
         val c = cloud ?: return local
         return if (c.ready) c else local
     }
@@ -175,29 +177,28 @@ class AudioBus(
         if (!local.ready) {
             active = null
             focus.release()
-            entry.error("语音引擎没准备好")
+            notify { entry.error("语音引擎没准备好") }
             nextOrIdle()
             return
         }
-        val text = if (fellBack) {
-            entry.req.text
-        } else {
-            reason?.let { onFallback?.invoke(it) }
+        if (!fellBack && reason != null) {
             fellBack = true
-            "网络语音用不了，换本机语音。" + entry.req.text
+            onFallback?.let { listener -> notify { listener(reason) } }
         }
-        deliver(Entry(entry.req.copy(text = text), entry.done, entry.error), local)
+        // 回落时直接念原句。技术诊断只交给 onFallback，不插入用户导航内容。
+        deliver(entry, local)
     }
 
     private fun deliver(entry: Entry, sink: SpeechSink) {
         focus.acquire()
         val id = ++token
         active = Active(entry, sink)
-        onSpoken?.invoke(entry.req)
-        sink.speak(
+        onSpoken?.let { listener -> notify { listener(entry.req) } }
+        sink.speakWithSkipped(
             entry.req,
             onDone = { done(id) },
-            onError = { reason -> failed(id, reason) }
+            onError = { reason -> failed(id, reason) },
+            onSkipped = { skipped(id) }
         )
     }
 
@@ -206,7 +207,7 @@ class AudioBus(
         val a = active ?: return
         active = null
         focus.release()
-        a.entry.done()
+        notify(a.entry.done)
         nextOrIdle()
     }
 
@@ -220,7 +221,16 @@ class AudioBus(
             return
         }
         focus.release()
-        a.entry.error(reason)
+        notify { a.entry.error(reason) }
+        nextOrIdle()
+    }
+
+    /** 输出通道在真正出声前发现已过期：静默释放当前槽，不触发业务回调。 */
+    private fun skipped(id: Int) {
+        if (id != token) return
+        if (active == null) return
+        active = null
+        focus.release()
         nextOrIdle()
     }
 
@@ -252,7 +262,15 @@ class AudioBus(
             start(next)
             return
         }
-        onIdle?.invoke()
+        onIdle?.let(::notify)
+    }
+
+    private fun notify(action: () -> Unit) {
+        try {
+            action()
+        } catch (_: Exception) {
+            // 单个业务回调失败不能卡住语音队列。
+        }
     }
 
     companion object {

@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 云端 TTS 通道（火山 豆包语音 单向流 HTTP）。
  *
  * 只服务 DIALOG / ROUTE 这类“说清楚就行”的播报；安全类由 [AudioBus] 锁死在本地离线 TTS，
- * 走不到这里。念不出来就抛错，AudioBus 会退回本机语音并明说“网络语音用不了”。
+ * 走不到这里。念不出来就抛错，AudioBus 会无感退回本机语音。
  *
  * 为什么用 HTTP 单向流而不是双向流：这几句播报没有实时改稿的需求，单向流少一次握手、
  * 少一套事件状态机，断网/超时也更好收拾。返回 PCM 直接喂 AudioTrack，省掉解码。
@@ -51,12 +51,26 @@ class CloudTtsSink(
         get() = apiKey.isNotBlank() && voice.isNotBlank() && url.isNotBlank()
 
     override fun speak(req: SpeechRequest, onDone: () -> Unit, onError: (String) -> Unit) {
+        speakWithSkipped(req, onDone, onError, onSkipped = {})
+    }
+
+    override fun speakWithSkipped(
+        req: SpeechRequest,
+        onDone: () -> Unit,
+        onError: (String) -> Unit,
+        onSkipped: () -> Unit
+    ) {
         if (!ready) {
             onError("云端语音没配置")
             return
         }
+        if (req.expired(System.currentTimeMillis())) {
+            main.post(onSkipped)
+            return
+        }
         val gen = generation.incrementAndGet()
         val text = req.text
+        val validUntilMs = req.validUntilMs
         worker.execute {
             // 上一句留下的 track 先清掉，避免旧尾音串进新一句
             releaseTrack()
@@ -64,28 +78,41 @@ class CloudTtsSink(
             try {
                 for (part in TtsText.split(text)) {
                     ensureAlive(gen)
-                    audioBytes += fetchAndPlay(part, gen)
+                    audioBytes += fetchAndPlay(part, gen, validUntilMs)
                 }
                 if (gen != generation.get()) return@execute
                 // 只有“整句一点音频都没回来”才算云端失败；流正常关闭、分片结束都不是错误
                 if (audioBytes == 0) {
+                    releaseTrack()
                     main.post { onError("云端没返回音频") }
                     return@execute
                 }
+                // AudioTrack.write 只表示数据进了缓冲。等播放头吃完已写帧后再算完成，
+                // 否则下一句会提前释放 track，切掉末尾辅音或语气收束。
+                awaitPlayback(gen, audioBytes / BYTES_PER_FRAME)
+                releaseTrack()
                 main.post(onDone)
+            } catch (e: Expired) {
+                if (gen == generation.get()) {
+                    releaseTrack()
+                    main.post(onSkipped)
+                }
             } catch (e: Cancelled) {
                 // 被 stop 或被新一句顶掉，静默收场
             } catch (e: InterruptedException) {
-                ensureAlive(gen)
+                if (gen == generation.get()) {
+                    releaseTrack()
+                    main.post { onError("云端播放被中断") }
+                }
             } catch (e: Exception) {
                 if (gen == generation.get()) {
                     val reason = e.message?.take(120) ?: e.javaClass.simpleName
                     Log.w(TAG, "cloud tts failed: $reason", e)
+                    // 失败后不能留下半句云端尾音和本地回落同时播放。
+                    releaseTrack()
                     main.post { onError(reason) }
                 }
             }
-            // 不在这里释放 track：PCM 可能还在缓冲里等播放，提前 stop/flush 会切掉尾音；
-            // 下一句 speak 开头或 stop() 时才释放。
         }
     }
 
@@ -105,7 +132,8 @@ class CloudTtsSink(
         if (gen != generation.get()) throw Cancelled()
     }
 
-    private fun fetchAndPlay(part: String, gen: Int): Int {
+    private fun fetchAndPlay(part: String, gen: Int, validUntilMs: Long): Int {
+        if (System.currentTimeMillis() > validUntilMs) throw Expired()
         val body = JSONObject().apply {
             put("user", JSONObject().put("uid", UID))
             put(
@@ -161,6 +189,7 @@ class CloudTtsSink(
                     }
                     val data = json.optString("data")
                     if (data.isNotEmpty()) {
+                        if (System.currentTimeMillis() > validUntilMs) throw Expired()
                         written += writePcm(Base64.decode(data, Base64.DEFAULT), gen)
                     }
                 }
@@ -193,6 +222,23 @@ class CloudTtsSink(
             written += n
         }
         return written
+    }
+
+    private fun awaitPlayback(gen: Int, expectedFrames: Long) {
+        if (expectedFrames <= 0) return
+        val t = track ?: throw IllegalStateException("云端音频轨已释放")
+        val playbackMs = expectedFrames * 1000L / SAMPLE_RATE
+        val deadlineNs = System.nanoTime() + (playbackMs + PLAYBACK_TAIL_TIMEOUT_MS) * 1_000_000L
+        while (true) {
+            ensureAlive(gen)
+            // getPlaybackHeadPosition 是 32 位无符号计数；导航单句远小于回绕范围。
+            val playedFrames = t.playbackHeadPosition.toLong() and UINT32_MASK
+            if (playedFrames >= expectedFrames) return
+            if (System.nanoTime() >= deadlineNs) {
+                throw IllegalStateException("云端播放等待超时")
+            }
+            Thread.sleep(PLAYBACK_POLL_MS)
+        }
     }
 
     private fun createTrack(): AudioTrack {
@@ -240,10 +286,17 @@ class CloudTtsSink(
     /** 内部信号：这句作废了，不是错误，不上报。 */
     private class Cancelled : RuntimeException("cancelled")
 
+    /** 短效播报在开始出声前已经过期。 */
+    private class Expired : RuntimeException("expired")
+
     companion object {
         private const val TAG = "CloudTtsSink"
         private const val UID = "blind-nav"
         private const val SAMPLE_RATE = 24000
+        private const val BYTES_PER_FRAME = 2L
+        private const val PLAYBACK_POLL_MS = 5L
+        private const val PLAYBACK_TAIL_TIMEOUT_MS = 2000L
+        private const val UINT32_MASK = 0xffff_ffffL
         private const val CONNECT_TIMEOUT_MS = 8000
         private const val READ_TIMEOUT_MS = 20000
 

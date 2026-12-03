@@ -22,7 +22,7 @@ class BaiduMapClient(private val ak: String) {
     internal val parseTrace = ArrayList<String>()
 
     fun search(query: String, near: LatLng): SearchOutcome {
-        if (ak.isBlank()) return SearchOutcome.Failed("百度地图密钥没配")
+        if (ak.isBlank()) return SearchOutcome.Failed("这台设备还没开通地图服务，暂时查不了地点。")
         return try {
             val city = cityOf(near)
             val local = if (city.isNullOrBlank()) emptyList() else placeSearch(query, city, near, limitCity = true)
@@ -37,7 +37,7 @@ class BaiduMapClient(private val ak: String) {
     }
 
     fun route(from: LatLng, to: LatLng): RouteOutcome {
-        if (ak.isBlank()) return RouteOutcome.Failed("百度地图密钥没配")
+        if (ak.isBlank()) return RouteOutcome.Failed("这台设备还没开通地图服务，暂时无法规划路线。")
         return try {
             val url = "https://api.map.baidu.com/direction/v2/walking?origin=${from.lat},${from.lng}" +
                 "&destination=${to.lat},${to.lng}&ak=${enc(ak)}&coord_type=bd09ll&ret_coordtype=bd09ll"

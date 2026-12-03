@@ -14,11 +14,29 @@ import nav.blind.feedback.Announcer
  */
 class AndroidTtsSink(private val announcer: Announcer) : SpeechSink {
 
-    override val ready: Boolean get() = announcer.isReady
+    /** 初始化期间仍可接收一句，由 Announcer 排到引擎就绪后播，避免首条安全语音丢失。 */
+    override val ready: Boolean get() = announcer.canAcceptSpeech
 
     override fun speak(req: SpeechRequest, onDone: () -> Unit, onError: (String) -> Unit) {
-        // interrupt 恒 true：AudioBus 已经保证同一时刻只有一句，这里只是清掉可能残留的上一句
-        announcer.speakCue(req.text, req.vibrate, interrupt = true, onDone = onDone, onError = onError)
+        speakWithSkipped(req, onDone, onError, onSkipped = {})
+    }
+
+    override fun speakWithSkipped(
+        req: SpeechRequest,
+        onDone: () -> Unit,
+        onError: (String) -> Unit,
+        onSkipped: () -> Unit
+    ) {
+        // AudioBus 已负责抢占和 stop；正常句间切换不再额外 stop 一次，减少硬切换和停顿。
+        announcer.speakCue(
+            req.text,
+            req.vibrate,
+            interrupt = false,
+            onDone = onDone,
+            onError = onError,
+            validUntilMs = req.validUntilMs,
+            onSkipped = onSkipped
+        )
     }
 
     override fun stop() {

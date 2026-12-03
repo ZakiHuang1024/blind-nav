@@ -22,6 +22,57 @@ object SpeechText {
 
     fun minutes(seconds: Int): Int = ((seconds + 30) / 60).coerceAtLeast(1)
 
+    fun destinationPrompt(canSpeak: Boolean): String {
+        return if (canSpeak) {
+            "你想去哪里？直接说地名，也可以点常用地点。"
+        } else {
+            "你想去哪里？请输入地名，也可以点常用地点。"
+        }
+    }
+
+    fun choicePrompt(first: String, second: String, canSpeak: Boolean): String {
+        val instruction = if (canSpeak) {
+            "说第一个或第二个；都不是，就直接说想去的地方。"
+        } else {
+            "点第一个或第二个；都不对，就输入新的地点。"
+        }
+        return "我找到两个相似地点。第一个，$first。第二个，$second。$instruction"
+    }
+
+    fun confirmationPrompt(
+        place: String,
+        distanceText: String,
+        minutes: Int,
+        canSpeak: Boolean
+    ): String {
+        val instruction = if (canSpeak) {
+            "对就说走吧；不对，可以直接说新的地点。"
+        } else {
+            "确认就点去这里；不对，就点换一家或输入新的地点。"
+        }
+        return "带你去$place，$distanceText，大约 $minutes 分钟。$instruction"
+    }
+
+    fun retryConfirmationPrompt(canSpeak: Boolean): String {
+        return if (canSpeak) {
+            "我没听清。可以说走吧或换一家，也可以直接说新的地点。"
+        } else {
+            "我还没收到明确选择。请点去这里或换一家，也可以输入新的地点。"
+        }
+    }
+
+    fun placeNotFoundPrompt(query: String, canSpeak: Boolean): String {
+        return if (canSpeak) {
+            "没找到$query。换个更具体的地名再说一次，也可以点常用地点。"
+        } else {
+            "没找到$query。请输入更具体的地名，也可以点常用地点。"
+        }
+    }
+
+    fun searchServiceFailurePrompt(reason: String): String {
+        return reason.trim().ifBlank { "地点服务暂时不可用，请稍后再试。" }
+    }
+
     fun overview(route: WalkingRoute): String {
         val dist = distance(route.distanceM)
         val min = minutes(route.durationSec)

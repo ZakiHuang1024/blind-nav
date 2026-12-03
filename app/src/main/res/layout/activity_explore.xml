@@ -1,36 +1,110 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:background="#101114" android:keepScreenOn="true">
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bn_background_deep"
+    android:keepScreenOn="true"
+    android:orientation="vertical">
 
     <androidx.camera.view.PreviewView
         android:id="@+id/preview"
-        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-        android:importantForAccessibility="no" app:scaleType="fitCenter"
-        app:implementationMode="compatible" />
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="50"
+        android:importantForAccessibility="no"
+        app:implementationMode="compatible"
+        app:scaleType="fitCenter" />
 
-    <ScrollView android:layout_width="match_parent" android:layout_height="wrap_content">
-        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:orientation="vertical" android:padding="16dp">
-            <TextView android:id="@+id/status" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="22sp"
-                android:focusable="true" />
-            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:text="@string/explore_hint" android:layout_marginVertical="8dp"
-                android:textColor="#EEEEEE" android:textSize="17sp" />
-            <TextView android:id="@+id/result" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:textColor="#FFF1AD" android:textSize="20sp"
-                android:focusable="true" android:visibility="gone" />
-            <TextView android:id="@+id/description" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="20sp"
-                android:focusable="true" android:visibility="gone" />
-            <com.google.android.material.button.MaterialButton android:id="@+id/describe"
-                style="@style/Widget.BlindNav.Action" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:text="@string/describe_scene" />
-            <com.google.android.material.button.MaterialButton android:id="@+id/end"
-                style="@style/Widget.BlindNav.Quiet" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:text="@string/end_explore" />
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="50"
+        android:background="@drawable/bg_bottom_sheet"
+        android:clipToPadding="false"
+        android:fillViewport="true"
+        android:scrollbarStyle="insideOverlay">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="16dp"
+            android:paddingTop="12dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="16dp">
+
+            <TextView
+                android:id="@+id/result"
+                style="@style/Text.BlindNav.Body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_warn"
+                android:breakStrategy="high_quality"
+                android:focusable="true"
+                android:padding="16dp"
+                android:textColor="@color/bn_on_warning"
+                android:textSize="20sp"
+                android:visibility="gone" />
+
+            <TextView
+                style="@style/Text.BlindNav.Headline"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityHeading="true"
+                android:text="@string/explore_title"
+                android:textSize="30sp" />
+
+            <TextView
+                android:id="@+id/status"
+                style="@style/Text.BlindNav.Title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:focusable="true"
+                android:minHeight="48dp"
+                android:textColor="@color/bn_accent"
+                android:textSize="23sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/describe"
+                style="@style/Widget.BlindNav.Action"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:maxLines="2"
+                android:text="@string/describe_scene" />
+
+            <TextView
+                android:id="@+id/description"
+                style="@style/Text.BlindNav.Body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_card"
+                android:breakStrategy="high_quality"
+                android:focusable="true"
+                android:padding="16dp"
+                android:textColor="@color/bn_text_primary"
+                android:textSize="20sp"
+                android:visibility="gone" />
+
+            <TextView
+                style="@style/Text.BlindNav.Body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="@string/explore_hint" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/end"
+                style="@style/Widget.BlindNav.Quiet"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:maxLines="2"
+                android:text="@string/end_explore" />
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

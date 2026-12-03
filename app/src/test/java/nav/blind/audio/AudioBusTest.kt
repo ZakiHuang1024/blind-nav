@@ -13,17 +13,30 @@ class AudioBusTest {
         val spoken = ArrayList<String>()
         var onDone: (() -> Unit)? = null
         var onFail: ((String) -> Unit)? = null
+        var onSkipped: (() -> Unit)? = null
         var stops = 0
 
         override fun speak(req: SpeechRequest, onDone: () -> Unit, onError: (String) -> Unit) {
+            speakWithSkipped(req, onDone, onError, onSkipped = {})
+        }
+
+        override fun speakWithSkipped(
+            req: SpeechRequest,
+            onDone: () -> Unit,
+            onError: (String) -> Unit,
+            onSkipped: () -> Unit
+        ) {
             spoken += req.text
             this.onDone = onDone
             this.onFail = onError
+            this.onSkipped = onSkipped
         }
 
         override fun stop() {
             stops++
             onDone = null
+            onFail = null
+            onSkipped = null
         }
 
         fun finish() {
@@ -36,6 +49,12 @@ class AudioBusTest {
             val callback = onFail
             onFail = null
             callback?.invoke(reason)
+        }
+
+        fun skip() {
+            val callback = onSkipped
+            onSkipped = null
+            callback?.invoke()
         }
     }
 
@@ -71,20 +90,47 @@ class AudioBusTest {
     }
 
     @Test
-    fun cloudFailureFallsBackToLocalAndSaysSo() {
+    fun cloudFailureFallsBackToLocalWithoutSpeakingDiagnostics() {
         val local = FakeSink()
         val cloud = FakeSink()
         val bus = AudioBus(local, cloud)
         var fallback = ""
+        var doneCalls = 0
         bus.onFallback = { fallback = it }
 
-        bus.speak(req("前面路口左转", SpeechPriority.ROUTE))
+        bus.speak(req("前面路口左转", SpeechPriority.ROUTE), onDone = { doneCalls++ })
         cloud.fail("网络超时")
 
         assertEquals("网络超时", fallback)
-        assertEquals(1, local.spoken.size)
-        assertTrue(local.spoken[0].startsWith("网络语音用不了，换本机语音。"))
-        assertTrue(local.spoken[0].endsWith("前面路口左转"))
+        assertEquals(listOf("前面路口左转"), local.spoken)
+
+        local.finish()
+
+        assertEquals(1, doneCalls)
+    }
+
+    @Test
+    fun cloudFailureKeepsSessionOfflineAndStillReturnsCallbacks() {
+        val local = FakeSink()
+        val cloud = FakeSink()
+        val bus = AudioBus(local, cloud)
+        var fallbackCalls = 0
+        bus.onFallback = { fallbackCalls++ }
+
+        bus.speak(req("第一句路线", SpeechPriority.ROUTE))
+        cloud.fail("断网")
+        local.finish()
+
+        var doneCalls = 0
+        bus.speak(req("第二句路线", SpeechPriority.ROUTE), onDone = { doneCalls++ })
+
+        assertEquals(1, cloud.spoken.size)
+        assertEquals(listOf("第一句路线", "第二句路线"), local.spoken)
+        assertEquals(1, fallbackCalls)
+
+        local.finish()
+
+        assertEquals(1, doneCalls)
     }
 
     @Test
@@ -132,6 +178,23 @@ class AudioBusTest {
     }
 
     @Test
+    fun throwingDoneCallbackDoesNotBlockTheNextAnnouncement() {
+        val local = FakeSink()
+        val bus = AudioBus(local)
+
+        bus.speak(
+            req("第一句路线", SpeechPriority.ROUTE),
+            onDone = { throw IllegalStateException("业务回调失败") }
+        )
+        bus.speak(req("第二句路线", SpeechPriority.ROUTE))
+
+        local.finish()
+
+        assertEquals("第二句路线", local.spoken[1])
+        assertEquals("第二句路线", bus.current?.text)
+    }
+
+    @Test
     fun failingLocalDialogEndsWithoutRetryingTheSameSink() {
         val local = FakeSink()
         val bus = AudioBus(local)
@@ -152,6 +215,28 @@ class AudioBusTest {
 
         assertTrue(local.spoken.isEmpty())
         assertFalse(bus.isSpeaking)
+    }
+
+    @Test
+    fun sinkSkippingExpiredSpeechReleasesQueueWithoutBusinessCallbacks() {
+        val local = FakeSink()
+        val bus = AudioBus(local)
+        var doneCalls = 0
+        var errorCalls = 0
+
+        bus.speak(
+            SpeechRequest("短效安全提醒", SpeechPriority.SAFETY, validUntilMs = 10L),
+            onDone = { doneCalls++ },
+            onError = { errorCalls++ },
+            now = 0L
+        )
+        bus.speak(req("下一句路线", SpeechPriority.ROUTE))
+
+        local.skip()
+
+        assertEquals(0, doneCalls)
+        assertEquals(0, errorCalls)
+        assertEquals("下一句路线", bus.current?.text)
     }
 
     @Test

@@ -1,34 +1,111 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.BlindNav" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="android:statusBarColor">@android:color/black</item>
-        <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="colorPrimary">@color/bn_accent</item>
+        <item name="colorOnPrimary">@color/bn_on_accent</item>
+        <item name="colorPrimaryContainer">@color/bn_accent_container</item>
+        <item name="colorOnPrimaryContainer">@color/bn_text_primary</item>
+        <item name="colorSecondary">@color/bn_warning</item>
+        <item name="colorOnSecondary">@color/bn_background_deep</item>
+        <item name="colorSurface">@color/bn_surface</item>
+        <item name="colorOnSurface">@color/bn_text_primary</item>
+        <item name="colorSurfaceVariant">@color/bn_surface_high</item>
+        <item name="colorOnSurfaceVariant">@color/bn_text_secondary</item>
+        <item name="colorOutline">@color/bn_outline</item>
+        <item name="android:colorAccent">@color/bn_accent</item>
+        <item name="android:textColorPrimary">@color/bn_text_primary</item>
+        <item name="android:textColorSecondary">@color/bn_text_secondary</item>
+        <item name="android:windowBackground">@drawable/bg_app</item>
+        <item name="android:statusBarColor">@color/bn_background_deep</item>
+        <item name="android:navigationBarColor">@color/bn_background_deep</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="materialButtonStyle">@style/Widget.BlindNav.Action</item>
+        <item name="materialButtonOutlinedStyle">@style/Widget.BlindNav.Quiet</item>
+    </style>
+
+    <style name="Text.BlindNav.Headline" parent="@android:style/Widget.TextView">
+        <item name="android:fontFamily">sans-serif-black</item>
+        <item name="android:textColor">@color/bn_text_primary</item>
+        <item name="android:textSize">32sp</item>
+        <item name="android:lineSpacingMultiplier">1.08</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+
+    <style name="Text.BlindNav.Title" parent="@android:style/Widget.TextView">
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textColor">@color/bn_text_primary</item>
+        <item name="android:textSize">24sp</item>
+        <item name="android:lineSpacingMultiplier">1.12</item>
+    </style>
+
+    <style name="Text.BlindNav.Body" parent="@android:style/Widget.TextView">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textColor">@color/bn_text_secondary</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:lineSpacingMultiplier">1.25</item>
+    </style>
+
+    <style name="Text.BlindNav.Label" parent="@android:style/Widget.TextView">
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textColor">@color/bn_accent</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:letterSpacing">0.04</item>
     </style>
 
     <style name="Widget.BlindNav.Action" parent="Widget.Material3.Button">
-        <item name="android:minHeight">64dp</item>
+        <item name="android:minHeight">68dp</item>
         <item name="android:minWidth">48dp</item>
         <item name="android:insetTop">0dp</item>
         <item name="android:insetBottom">0dp</item>
-        <item name="android:paddingLeft">4dp</item>
-        <item name="android:paddingRight">4dp</item>
-        <item name="android:textSize">16sp</item>
+        <item name="android:paddingStart">18dp</item>
+        <item name="android:paddingEnd">18dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:textColor">@color/bn_on_accent</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="backgroundTint">@color/bn_accent</item>
+        <item name="cornerRadius">20dp</item>
+    </style>
+
+    <style name="Widget.BlindNav.Explore" parent="Widget.BlindNav.Action">
+        <item name="android:minHeight">76dp</item>
+        <item name="android:textSize">20sp</item>
+        <item name="cornerRadius">24dp</item>
+    </style>
+
+    <style name="Widget.BlindNav.Navigation" parent="Widget.BlindNav.Action">
+        <item name="android:minHeight">76dp</item>
+        <item name="android:textSize">21sp</item>
+        <item name="android:textColor">@color/bn_on_navigation</item>
+        <item name="backgroundTint">@color/bn_navigation</item>
+        <item name="cornerRadius">24dp</item>
     </style>
 
     <style name="Widget.BlindNav.Red" parent="Widget.BlindNav.Action">
-        <item name="android:minHeight">72dp</item>
-        <item name="android:textSize">22sp</item>
-        <item name="android:textColor">@android:color/white</item>
-        <item name="backgroundTint">#EB0029</item>
-        <item name="cornerRadius">28dp</item>
+        <item name="android:minHeight">76dp</item>
+        <item name="android:textSize">21sp</item>
+        <item name="android:textColor">@color/bn_on_danger</item>
+        <item name="backgroundTint">@color/bn_danger</item>
+        <item name="cornerRadius">24dp</item>
     </style>
 
     <style name="Widget.BlindNav.Quiet" parent="Widget.Material3.Button.OutlinedButton">
-        <item name="android:minHeight">52dp</item>
-        <item name="android:textSize">16sp</item>
-        <item name="android:textColor">#E6FFFFFF</item>
-        <item name="strokeColor">#33FFFFFF</item>
-        <item name="backgroundTint">#1C1C22</item>
-        <item name="cornerRadius">26dp</item>
+        <item name="android:minHeight">60dp</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:paddingStart">16dp</item>
+        <item name="android:paddingEnd">16dp</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@color/bn_text_primary</item>
+        <item name="strokeColor">@color/bn_outline</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="backgroundTint">@color/bn_surface</item>
+        <item name="cornerRadius">20dp</item>
     </style>
 </resources>

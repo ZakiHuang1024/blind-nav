@@ -107,6 +107,7 @@ class NavService : Service() {
     private val bargeInListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     private var hadDegrade = false
     private var foreground = false
+    private var cameraMonitoringStarted = false
 
     override fun onBind(intent: Intent?): IBinder = binder
 
@@ -124,7 +125,6 @@ class NavService : Service() {
         }
         announcer.onTtsWorking = { health.onTtsOk(System.currentTimeMillis()) }
         health.onChanged = { snapshot -> mainHandler.post { if (this.health === health) onHealthChanged(snapshot) } }
-        health.start(System.currentTimeMillis())
 
         initAudio(announcer)
         ajinController = AjinAskController(this)
@@ -273,8 +273,26 @@ class NavService : Service() {
             health = health
         )
         pipeline.onAnnouncements = announcementListener
-        pipeline.start()
         this.pipeline = pipeline
+    }
+
+    /**
+     * 导航页面真正开始请求相机时调用；无相机权限时不要调用。
+     * 问答/目的地准备阶段不应启动相机 watchdog。
+     * 幂等，重复调用不会重复启动流水线或 watchdog。
+     */
+    @Synchronized
+    fun requestCameraMonitoring() {
+        if (cameraMonitoringStarted) return
+        cameraMonitoringStarted = true
+        initPipeline()
+        val p = pipeline
+        if (p != null) {
+            p.start()
+        } else {
+            // 模型缺失时没有流水线，也要让健康状态从“未请求相机”进入 MODEL_FAILED。
+            health?.start(System.currentTimeMillis())
+        }
     }
 
     /** CameraX 分析回调转交进来的帧。 */
@@ -423,17 +441,21 @@ class NavService : Service() {
         Log.i(TAG, "protection ${snapshot.state} ${snapshot.detail}")
         if (foreground) updateNotification(snapshot)
 
-        if (snapshot.state != ProtectionState.ACTIVE) {
-            hadDegrade = true
-            // 降级：震一下 + 说明，绝不当没事
-            val vibrate = when (snapshot.state) {
-                ProtectionState.MODEL_FAILED, ProtectionState.NO_FRAMES -> Vibrate.DOUBLE
-                else -> Vibrate.SHORT
+        when (snapshot.state) {
+            ProtectionState.STOPPED -> hadDegrade = false
+            ProtectionState.ACTIVE -> if (hadDegrade) {
+                hadDegrade = false
+                speak(snapshot.spoken(), Vibrate.SHORT, interrupt = false, priority = SpeechPriority.SAFETY)
             }
-            speak(snapshot.spoken(), vibrate, interrupt = false, priority = SpeechPriority.SAFETY)
-        } else if (hadDegrade) {
-            hadDegrade = false
-            speak(snapshot.spoken(), Vibrate.SHORT, interrupt = false, priority = SpeechPriority.SAFETY)
+            else -> {
+                hadDegrade = true
+                // 降级：震一下 + 说明，绝不当没事
+                val vibrate = when (snapshot.state) {
+                    ProtectionState.MODEL_FAILED, ProtectionState.NO_FRAMES -> Vibrate.DOUBLE
+                    else -> Vibrate.SHORT
+                }
+                speak(snapshot.spoken(), vibrate, interrupt = false, priority = SpeechPriority.SAFETY)
+            }
         }
         healthListeners.forEach { listener ->
             try {

@@ -20,6 +20,8 @@ import android.util.Log
 import android.view.View
 import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import androidx.core.widget.doAfterTextChanged
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -45,6 +47,7 @@ import nav.blind.guide.NavGuide
 import nav.blind.guide.NavLook
 import nav.blind.guide.SpeechText
 import nav.blind.service.NavService
+import nav.blind.service.ProtectionState
 import nav.blind.service.ProtectionSnapshot
 import nav.blind.ui.UiPrefs
 import nav.blind.ui.createRgbaAnalysis
@@ -70,7 +73,6 @@ class MainActivity : AppCompatActivity() {
     private var cameraProvider: ProcessCameraProvider? = null
     private val analysisExecutor = Executors.newSingleThreadExecutor()
 
-    private val pendingStart = booleanArrayOf(false)
     private var debuggable = false
     private var showBoxes = false
     private var lastOverlayLogMs = 0L
@@ -80,8 +82,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navGuide: NavGuide
     private var lastPlaces: List<String> = emptyList()
     private var touchListener: AccessibilityManager.TouchExplorationStateChangeListener? = null
-    private var lastTrace = "点开始导航后再听。"
-    private var lastProtectionLine = ""
+    private var lastTrace = ""
     private var wideAngle = true
     private var headingDeg = 0f
     private var look: NavLook? = null
@@ -110,8 +111,19 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
         permsKnown = true
-        pendingStart[0] = false
         if (userWantsNav) startServiceAndBegin()
+    }
+
+    private val requestVoicePermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { allowed ->
+        if (!guideStarted) return@registerForActivityResult
+        if (allowed && navService?.isAsrAvailable == true) {
+            NavService.start(this)
+            navGuide.enableMicrophone()
+        } else {
+            focusDestinationInput()
+        }
     }
 
     private val connection = object : ServiceConnection {
@@ -146,9 +158,7 @@ class MainActivity : AppCompatActivity() {
             if (navigating) {
                 endNavigation()
             } else {
-                userWantsNav = true
-                guideStarted = false
-                requestStartupPermissions()
+                beginFromHome()
             }
         }
         binding.btnExplore.setOnClickListener {
@@ -160,11 +170,18 @@ class MainActivity : AppCompatActivity() {
         binding.btnRepeat.setOnClickListener { if (::navGuide.isInitialized) navGuide.repeatLast() }
         binding.btnSettings.setOnClickListener { openSettings() }
         binding.btnMic.setOnClickListener {
-            if (binding.destInput.text.isNullOrBlank()) {
-                binding.btnToggle.performClick()
-            } else {
-                goTyped()
+            when {
+                !binding.destInput.text.isNullOrBlank() -> goTyped()
+                !guideStarted -> beginFromHome()
+                navService?.isAsrAvailable != true -> focusDestinationInput()
+                !granted(Manifest.permission.RECORD_AUDIO) -> requestVoicePermission.launch(Manifest.permission.RECORD_AUDIO)
+                else -> navGuide.enableMicrophone()
             }
+        }
+        binding.destInput.doAfterTextChanged { text ->
+            val hasText = !text.isNullOrBlank()
+            binding.btnMic.setImageResource(if (hasText) R.drawable.ic_send_destination else R.drawable.ic_mic)
+            binding.btnMic.contentDescription = getString(if (hasText) R.string.submit_destination else R.string.mic_dest)
         }
         binding.btnEnd.setOnClickListener { endNavigation() }
         binding.btnPrimary.setOnClickListener { if (::navGuide.isInitialized) navGuide.primaryAction() }
@@ -186,11 +203,11 @@ class MainActivity : AppCompatActivity() {
         setupDebugBoxes()
         navGuide = NavGuide(this) { stopFromGuide() }
         navGuide.onUiListener = { renderUi(it) }
-        navGuide.onTrace = { showTrace(it) }
+        navGuide.onTrace = { lastTrace = it }
         navGuide.onLook = { showLook(it) }
         navGuide.onObstacle = { showObstacle(it) }
         navGuide.onNavStarted = { enterNavigation() }
-        showTrace("点开始导航后再听。")
+        binding.diagLine.visibility = View.GONE
         val access = getSystemService(ACCESSIBILITY_SERVICE) as AccessibilityManager
         val listener = AccessibilityManager.TouchExplorationStateChangeListener { syncTouchCatcher() }
         touchListener = listener
@@ -211,36 +228,20 @@ class MainActivity : AppCompatActivity() {
         maybeBegin()
     }
 
-    private fun showTrace(line: String) {
-        lastTrace = line
-        renderDiag()
+    private fun beginFromHome() {
+        if (userWantsNav) return
+        userWantsNav = true
+        requestStartupPermissions()
     }
 
-    /** 保护状态直接摆在调试行里，读屏也能听到（P0-4）。 */
     private fun showProtection(snapshot: ProtectionSnapshot) {
-        if (isDestroyed) return
-        lastProtectionLine = if (snapshot.isActive) "保护正常" else snapshot.spoken()
-        renderDiag()
-    }
-
-    private fun renderDiag() {
-        val head = "版本 ${BuildConfig.GIT_SHA}"
-        val text = buildString {
-            append(head)
-            append('\n')
-            append(lastTrace)
-            if (lastProtectionLine.isNotEmpty()) {
-                append('\n')
-                append(lastProtectionLine)
-            }
-        }
-        if (!debuggable) {
+        if (isDestroyed || !userWantsNav) return
+        if (snapshot.state == ProtectionState.STOPPED) {
             binding.diagLine.visibility = View.GONE
             return
         }
+        binding.diagLine.text = snapshot.spoken()
         binding.diagLine.visibility = View.VISIBLE
-        binding.diagLine.text = text
-        binding.diagLine.contentDescription = text
     }
 
     /** 检测框只在可调试包里默认打开，开关放在设置里。正式包不画框。 */
@@ -310,7 +311,9 @@ class MainActivity : AppCompatActivity() {
         if (!granted(Manifest.permission.ACCESS_COARSE_LOCATION)) {
             needed += Manifest.permission.ACCESS_COARSE_LOCATION
         }
-        if (!granted(Manifest.permission.RECORD_AUDIO)) needed += Manifest.permission.RECORD_AUDIO
+        if (binding.destInput.text.isNullOrBlank() && !granted(Manifest.permission.RECORD_AUDIO)) {
+            needed += Manifest.permission.RECORD_AUDIO
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !granted(Manifest.permission.POST_NOTIFICATIONS)
         ) {
@@ -319,7 +322,6 @@ class MainActivity : AppCompatActivity() {
         if (needed.isEmpty()) {
             startServiceAndBegin()
         } else {
-            pendingStart[0] = true
             requestPermissions.launch(needed.toTypedArray())
         }
     }
@@ -336,18 +338,22 @@ class MainActivity : AppCompatActivity() {
         setNavButton(true)
         navGuide.attach(service)
         // 确认目的地之前留在首页：不开视觉、不进导航页；开始走的回调里再进导航页
+        val destination = binding.destInput.text?.toString()?.trim().orEmpty()
         navGuide.begin(
             cameraGranted = granted(Manifest.permission.CAMERA),
             modelReady = service.isModelReady,
             locationGranted = granted(Manifest.permission.ACCESS_FINE_LOCATION) ||
                 granted(Manifest.permission.ACCESS_COARSE_LOCATION),
-            micGranted = granted(Manifest.permission.RECORD_AUDIO)
+            micGranted = granted(Manifest.permission.RECORD_AUDIO),
+            initialDestination = destination.ifEmpty { null }
         )
+        if (destination.isNotEmpty()) dismissDestinationKeyboard()
     }
 
     /** 目的地确认通过、真正开始走：这时才进导航页、开相机。 */
     private fun enterNavigation() {
         if (isDestroyed || !navigating) return
+        binding.destInput.text?.clear()
         showNavStage(true)
         if (granted(Manifest.permission.CAMERA)) startCamera()
     }
@@ -358,6 +364,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startCamera() {
+        navService?.requestCameraMonitoring()
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             val provider = providerFuture.get()
@@ -413,6 +420,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopNavigation() {
+        userWantsNav = false
         navigating = false
         guideStarted = false
         showNavStage(false)
@@ -428,6 +436,16 @@ class MainActivity : AppCompatActivity() {
         binding.detectionOverlay.setBoxes(emptyList())
         NavService.stop(this)
         setNavButton(false)
+        binding.destInput.text?.clear()
+        binding.headline.setText(R.string.home_headline_default)
+        binding.headline.contentDescription = null
+        binding.confirmRow.visibility = View.GONE
+        binding.choiceRow.visibility = View.GONE
+        binding.destRow.visibility = View.VISIBLE
+        binding.diagLine.visibility = View.GONE
+        binding.placeRow.removeAllViews()
+        lastPlaces = emptyList()
+        lastTrace = ""
     }
 
     override fun onDestroy() {
@@ -457,9 +475,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun goTyped() {
-        if (!::navGuide.isInitialized) return
-        navGuide.submitDestination(binding.destInput.text?.toString().orEmpty())
-        binding.destInput.setText("")
+        val destination = binding.destInput.text?.toString()?.trim().orEmpty()
+        if (destination.isEmpty()) return
+        // 保留输入，等权限和服务就绪后由 maybeBegin 提交一次。
+        if (!guideStarted) {
+            beginFromHome()
+            return
+        }
+        navGuide.submitDestination(destination)
+        dismissDestinationKeyboard()
+    }
+
+    private fun focusDestinationInput() {
+        binding.destInput.requestFocus()
+        val keyboard = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        keyboard.showSoftInput(binding.destInput, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun dismissDestinationKeyboard() {
+        val keyboard = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        keyboard.hideSoftInputFromWindow(binding.destInput.windowToken, 0)
     }
 
     private fun renderUi(ui: GuideUi) {
@@ -511,7 +546,14 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(20), dp(12), dp(20), dp(8))
         }
         view.addView(TextView(this).apply {
-            text = getString(R.string.settings_body) + "\n版本 " + BuildConfig.GIT_SHA
+            text = buildString {
+                append(getString(R.string.settings_body))
+                append("\n版本 ").append(BuildConfig.VERSION_NAME)
+                if (debuggable) {
+                    append(" · ").append(BuildConfig.GIT_SHA)
+                    if (lastTrace.isNotBlank()) append('\n').append(lastTrace)
+                }
+            }
             textSize = 18f
             setPadding(0, 0, 0, dp(12))
         })

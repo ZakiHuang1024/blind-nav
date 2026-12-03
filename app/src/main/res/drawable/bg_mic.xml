@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-    <solid android:color="#EB0029" />
-</shape>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#66FFFFFF">
+    <item>
+        <shape android:shape="oval">
+            <gradient
+                android:angle="270"
+                android:endColor="@color/bn_navigation_low"
+                android:startColor="@color/bn_navigation_high" />
+            <stroke
+                android:width="2dp"
+                android:color="#59FFFFFF" />
+        </shape>
+    </item>
+</ripple>

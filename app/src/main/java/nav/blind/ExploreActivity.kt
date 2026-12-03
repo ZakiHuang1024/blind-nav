@@ -200,7 +200,7 @@ class ExploreActivity : AppCompatActivity() {
             binding.result.visibility = View.VISIBLE
             binding.result.postDelayed(clearResult, minOf(3500L, request.validUntilMs - now))
         }
-        if (speaker.isReady) {
+        if (speaker.canAcceptSpeech) {
             bus.speak(request)
         } else {
             speaker.vibrate(request.vibrate)
