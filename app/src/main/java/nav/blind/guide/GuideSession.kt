@@ -15,7 +15,7 @@ class GuideSession(
     private val memory: GuideMemory
 ) {
     private enum class Phase {
-        IDLE, ASK_RESUME, ASK_DEST, BIND, CHOOSE, ROUTING, CONFIRM,
+        IDLE, ASK_RESUME, ASK_DEST, CHANGE_DEST, BIND, CHOOSE, ROUTING, CONFIRM,
         WALKING, CONFIRM_END, FREE, TAIL
     }
 
@@ -38,6 +38,18 @@ class GuideSession(
         val level: Level,
         val route: Boolean,
         val validUntilMs: Long = Long.MAX_VALUE
+    )
+
+    private data class DestinationChangeBackup(
+        val place: Place,
+        val route: WalkingRoute,
+        val tracker: RouteTracker,
+        val pendingPlace: Place?,
+        val pendingRoute: WalkingRoute?,
+        val travel: TravelMode,
+        val routePaused: Boolean,
+        val crossingStepIndex: Int,
+        val lastRouteLine: String?
     )
 
     /** 会话等级 → 音频总线等级。两边顺序必须一致，AudioBus 单测里也钉了这一点。 */
@@ -65,6 +77,8 @@ class GuideSession(
     private var dest: Place? = null
     private var route: WalkingRoute? = null
     private var tracker: RouteTracker? = null
+    private var destinationChangeActive = false
+    private var destinationChangeBackup: DestinationChangeBackup? = null
     private var travel = TravelMode.WALK
     private var routePaused = false
     private var routeState = RouteState.ACTIVE
@@ -171,6 +185,8 @@ class GuideSession(
         requestToken++
         understandToken++
         phase = Phase.IDLE
+        destinationChangeActive = false
+        destinationChangeBackup = null
         speaking = false
         pending = null
         listeningPaused = true
@@ -185,8 +201,12 @@ class GuideSession(
             retryRoute()
             return
         }
-        if (phase == Phase.ROUTING || phase == Phase.TAIL || phase == Phase.IDLE) return
         val cmd = Heard.commandOf(text)
+        if (destinationChangeActive && Heard.isCancelDestinationChange(text)) {
+            cancelDestinationChange()
+            return
+        }
+        if (phase == Phase.ROUTING || phase == Phase.TAIL || phase == Phase.IDLE) return
         if (cmd == Command.END && phase != Phase.CONFIRM_END) {
             askEnd()
             return
@@ -196,6 +216,13 @@ class GuideSession(
             Phase.CONFIRM -> handleConfirm(text)
             Phase.CHOOSE -> handleChoice(text)
             Phase.CONFIRM_END -> handleEnd(text)
+            Phase.CHANGE_DEST -> {
+                if (cmd != null && cmd != Command.END) {
+                    prompt("现在正在改目的地。请说新地点，或者点取消修改")
+                } else {
+                    handleDest(text)
+                }
+            }
             Phase.ASK_DEST, Phase.BIND -> {
                 if (cmd != null && cmd != Command.END &&
                     Heard.destinationRequestOf(text) == null
@@ -206,7 +233,18 @@ class GuideSession(
                 }
             }
             Phase.WALKING, Phase.FREE -> {
-                if (cmd != null) handleCommand(cmd) else handleFreeText(text)
+                val requested = if (phase == Phase.WALKING) {
+                    Heard.destinationRequestOf(text)
+                } else {
+                    null
+                }
+                if (requested != null) {
+                    if (startDestinationChange(announce = false)) handleDest(text)
+                } else if (cmd != null) {
+                    handleCommand(cmd)
+                } else {
+                    handleFreeText(text)
+                }
             }
             else -> Unit
         }
@@ -219,15 +257,25 @@ class GuideSession(
             return
         }
         misses++
-        if ((phase == Phase.ASK_DEST || phase == Phase.BIND) && misses >= 3) {
-            enterFree("先用自由探索模式走，${visionTail()}")
+        if ((phase == Phase.ASK_DEST || phase == Phase.CHANGE_DEST ||
+                phase == Phase.BIND) && misses >= 3
+        ) {
+            if (destinationChangeActive) {
+                cancelDestinationChange("刚才没听清目的地。这次修改已取消，继续原路线")
+            } else {
+                enterFree("先用自由探索模式走，${visionTail()}")
+            }
             return
         }
-        if (retries >= 1 && phase != Phase.ASK_DEST && phase != Phase.BIND) {
+        if (retries >= 1 && phase != Phase.ASK_DEST &&
+            phase != Phase.CHANGE_DEST && phase != Phase.BIND
+        ) {
             if (phase == Phase.CONFIRM_END) backFromEnd() else askDest()
             return
         }
-        if (phase != Phase.ASK_DEST && phase != Phase.BIND) retries++
+        if (phase != Phase.ASK_DEST && phase != Phase.CHANGE_DEST && phase != Phase.BIND) {
+            retries++
+        }
         prompt("没听清，再说一遍")
     }
 
@@ -342,7 +390,11 @@ class GuideSession(
         if (online) {
             val wasOffline = offlineSaid
             offlineSaid = false
-            if (wasOffline && locationOk && (phase == Phase.FREE || phase == Phase.ASK_DEST)) {
+            if (wasOffline && destinationChangeActive) {
+                prompt("有网了。${destinationChangeNetworkHint()}")
+            } else if (wasOffline && locationOk &&
+                (phase == Phase.FREE || phase == Phase.ASK_DEST)
+            ) {
                 if (micOk) {
                     askDest("有网了。", Vibrate.NONE)
                 } else {
@@ -358,7 +410,16 @@ class GuideSession(
         }
         val firstNotice = !offlineSaid
         offlineSaid = true
-        if (phase == Phase.WALKING && route != null &&
+        if (destinationChangeActive) {
+            requestToken++
+            if (phase == Phase.ROUTING) phase = destinationEntryPhase()
+            if (firstNotice) {
+                prompt(
+                    "没网了。新目的地还没启用，原路线保持暂停。" +
+                        destinationChangeNetworkHint()
+                )
+            }
+        } else if (phase == Phase.WALKING && route != null &&
             routeState != RouteState.ACTIVE
         ) {
             requestToken++
@@ -443,7 +504,20 @@ class GuideSession(
             )
             return
         }
+        if (phase == Phase.WALKING && !destinationChangeActive) {
+            if (!startDestinationChange(announce = false)) return
+        }
         handleDest(text)
+    }
+
+    /** 从正在导航的原路线进入明确的改目的地状态。 */
+    fun changeDestination() {
+        startDestinationChange(announce = true)
+    }
+
+    /** 取消修改并恢复修改前的路线、进度和暂停状态。 */
+    fun cancelDestinationChange() {
+        cancelDestinationChange(null)
     }
 
     fun primaryAction() {
@@ -451,6 +525,9 @@ class GuideSession(
             Phase.ASK_RESUME -> onHeard("继续")
             Phase.CONFIRM -> onHeard("对")
             Phase.CONFIRM_END -> onHeard("确定")
+            Phase.CHANGE_DEST -> cancelDestinationChange()
+            Phase.CHOOSE -> if (destinationChangeActive) cancelDestinationChange()
+            Phase.ROUTING -> if (destinationChangeActive) cancelDestinationChange()
             Phase.WALKING -> if (routeState != RouteState.ACTIVE) retryRoute()
             else -> Unit
         }
@@ -459,7 +536,16 @@ class GuideSession(
     fun secondaryAction() {
         when (phase) {
             Phase.ASK_RESUME -> if (canSpeakInput()) onHeard("重新说") else askDest()
-            Phase.CONFIRM -> onHeard("换一个")
+            Phase.CHANGE_DEST -> cancelDestinationChange()
+            Phase.CHOOSE -> if (destinationChangeActive) cancelDestinationChange() else {
+                onHeard("结束导航")
+            }
+            Phase.ROUTING -> if (destinationChangeActive) cancelDestinationChange() else {
+                onHeard("结束导航")
+            }
+            Phase.CONFIRM -> if (destinationChangeActive) cancelDestinationChange() else {
+                onHeard("换一个")
+            }
             Phase.CONFIRM_END -> onHeard("不")
             else -> onHeard("结束导航")
         }
@@ -468,6 +554,131 @@ class GuideSession(
     fun chooseIndex(index: Int) {
         if (phase != Phase.CHOOSE) return
         onHeard(if (index == 1) "一" else "二")
+    }
+
+    private fun destinationEntryPhase(): Phase =
+        if (destinationChangeActive) Phase.CHANGE_DEST else Phase.ASK_DEST
+
+    private fun startDestinationChange(announce: Boolean): Boolean {
+        if (destinationChangeActive) return true
+        val oldPlace = dest
+        val oldRoute = route
+        val oldTracker = tracker
+        if (phase != Phase.WALKING || routeState != RouteState.ACTIVE ||
+            oldPlace == null || oldRoute == null || oldTracker == null
+        ) {
+            prompt("当前路线还没恢复，暂时不能改目的地")
+            return false
+        }
+        requestToken++
+        understandToken++
+        destinationChangeBackup = DestinationChangeBackup(
+            place = oldPlace,
+            route = oldRoute,
+            tracker = oldTracker,
+            pendingPlace = pendingPlace,
+            pendingRoute = pendingRoute,
+            travel = travel,
+            routePaused = routePaused,
+            crossingStepIndex = crossingStepIndex,
+            lastRouteLine = lastRouteLine
+        )
+        destinationChangeActive = true
+        pendingPlace = null
+        pendingRoute = null
+        pendingAlias = null
+        candidates = emptyList()
+        misses = 0
+        retries = 0
+        phase = Phase.CHANGE_DEST
+        routeState = RouteState.SUSPENDED
+        dropRouteGuidance()
+        stopRoutePlayback()
+        if (announce) {
+            prompt(
+                if (canSpeakInput()) {
+                    "先暂停这条路线。你想改去哪里？"
+                } else {
+                    "先暂停这条路线。你想改去哪里？可以输入新地点。"
+                }
+            )
+        }
+        return true
+    }
+
+    private fun stopRoutePlayback() {
+        if (!speakingRoute) return
+        pending = null
+        speaking = false
+        speakingLevel = Level.NOTICE
+        speakingRoute = false
+        io.silencePlayback()
+    }
+
+    private fun cancelDestinationChange(message: String?) {
+        val backup = destinationChangeBackup
+        if (!destinationChangeActive || backup == null) return
+        requestToken++
+        understandToken++
+        destinationChangeActive = false
+        destinationChangeBackup = null
+        dest = backup.place
+        route = backup.route
+        tracker = backup.tracker
+        pendingPlace = backup.pendingPlace
+        pendingRoute = backup.pendingRoute
+        pendingAlias = null
+        candidates = emptyList()
+        travel = backup.travel
+        routePaused = backup.routePaused
+        routeState = RouteState.ACTIVE
+        crossingStepIndex = backup.crossingStepIndex
+        lastRouteLine = backup.lastRouteLine
+        phase = Phase.WALKING
+        val fallback = if (routePaused) {
+            "已取消修改，原路线仍暂停"
+        } else {
+            "已取消修改，继续去${backup.place.name}"
+        }
+        prompt(message ?: fallback)
+    }
+
+    private fun acceptDestinationChange() {
+        val place = pendingPlace
+        val planned = pendingRoute
+        val here = lastBd
+        if (place == null || planned == null || here == null) {
+            askDest("新路线信息不完整，")
+            return
+        }
+        val origin = planned.steps.firstOrNull()?.start
+        val moved = origin != null && Geo.meters(here, origin) > 80
+        if (moved) {
+            prepareConfirm(place, pendingAlias)
+            return
+        }
+        requestToken++
+        understandToken++
+        pendingAlias?.let { memory.putFavorite(it, place) }
+        pendingAlias = null
+        destinationChangeActive = false
+        destinationChangeBackup = null
+        dest = place
+        route = planned
+        pendingRoute = planned
+        tracker = RouteTracker(planned)
+        travel = TravelMode.WALK
+        routePaused = false
+        routeState = RouteState.ACTIVE
+        crossingStepIndex = -1
+        deviationCount = 0
+        onPathSince = io.now()
+        phase = Phase.WALKING
+        memory.setUnfinished(place)
+        memory.rememberRecent(place.name)
+        val line = SpeechText.overview(planned)
+        lastRouteLine = line
+        prompt("已改去${place.name}。$line")
     }
 
     private fun resetRuntime() {
@@ -485,6 +696,8 @@ class GuideSession(
         dest = null
         route = null
         tracker = null
+        destinationChangeActive = false
+        destinationChangeBackup = null
         travel = TravelMode.WALK
         routePaused = false
         routeState = RouteState.ACTIVE
@@ -509,11 +722,20 @@ class GuideSession(
     }
 
     private fun askDest(prefix: String = "", vibrate: Vibrate = Vibrate.NONE) {
-        phase = Phase.ASK_DEST
+        phase = destinationEntryPhase()
         misses = 0
         retries = 0
         pendingAlias = null
-        prompt(prefix + SpeechText.destinationPrompt(canSpeakInput()), vibrate)
+        val promptText = if (destinationChangeActive) {
+            if (canSpeakInput()) {
+                "你想改去哪里？直接说新地点，点取消修改就继续原路线"
+            } else {
+                "你想改去哪里？请输入新地点，点取消修改就继续原路线"
+            }
+        } else {
+            SpeechText.destinationPrompt(canSpeakInput())
+        }
+        prompt(prefix + promptText, vibrate)
     }
 
     private fun askEnd() {
@@ -549,13 +771,14 @@ class GuideSession(
 
     private fun handleDest(text: String) {
         val token = ++understandToken
+        requestToken++
         val aliasContext = if (phase == Phase.BIND) pendingAlias else null
-        phase = Phase.ASK_DEST
+        phase = destinationEntryPhase()
         uiHeadline = "正在理解要去的地方"
         publish()
         io.understand(text, lastWgs, lastBd) { destHeard ->
             if (token != understandToken) return@understand
-            if (phase != Phase.ASK_DEST) return@understand
+            if (phase != Phase.ASK_DEST && phase != Phase.CHANGE_DEST) return@understand
             applyDest(destHeard, aliasContext)
         }
     }
@@ -627,7 +850,10 @@ class GuideSession(
             Confirm.YES -> accept()
             Confirm.NO -> askDest()
             Confirm.SWITCH -> askDest("那")
-            Confirm.CANCEL -> enterFree("已取消，先用自由探索模式走，${visionTail()}")
+            Confirm.CANCEL -> {
+                if (destinationChangeActive) cancelDestinationChange()
+                else enterFree("已取消，先用自由探索模式走，${visionTail()}")
+            }
             Confirm.UNCLEAR -> {
                 if (retries >= 1) askDest()
                 else {
@@ -653,6 +879,7 @@ class GuideSession(
     private fun handleCommand(cmd: Command) {
         walkUnclear = false
         when (cmd) {
+            Command.CHANGE_DEST -> changeDestination()
             Command.PAUSE -> {
                 if (phase != Phase.WALKING) {
                     prompt("还没开始走")
@@ -715,14 +942,14 @@ class GuideSession(
         publish()
         io.stopListen()
         io.search(query, here) { outcome ->
-            if (token != requestToken) return@search
+            if (token != requestToken || phase != Phase.ROUTING) return@search
             when (outcome) {
                 SearchOutcome.Offline -> onNetwork(false)
                 SearchOutcome.NotFound -> miss(
                     SpeechText.placeNotFoundPrompt(query, canSpeakInput())
                 )
                 is SearchOutcome.Failed -> {
-                    phase = Phase.ASK_DEST
+                    phase = destinationEntryPhase()
                     prompt(SpeechText.searchServiceFailurePrompt(outcome.reason))
                 }
                 is SearchOutcome.Found -> {
@@ -742,8 +969,8 @@ class GuideSession(
                             val a = candidates[0]
                             val b = candidates[1]
                             prompt(SpeechText.choicePrompt(
-                                "${a.name}，${shortAddr(a.address)}",
-                                "${b.name}，${shortAddr(b.address)}",
+                                choiceLabel(a),
+                                choiceLabel(b),
                                 canSpeakInput()
                             ))
                         }
@@ -770,7 +997,7 @@ class GuideSession(
         publish()
         io.stopListen()
         io.route(here, place.point) { outcome ->
-            if (token != requestToken) return@route
+            if (token != requestToken || phase != Phase.ROUTING) return@route
             when (outcome) {
                 RouteOutcome.Offline -> onNetwork(false)
                 RouteOutcome.TooFar -> miss("目的地太远，走不到")
@@ -782,18 +1009,31 @@ class GuideSession(
                     retries = 0
                     val dist = SpeechText.distance(outcome.route.distanceM)
                     val min = SpeechText.minutes(outcome.route.durationSec)
-                    prompt(SpeechText.confirmationPrompt(
-                        place.name,
-                        dist,
-                        min,
-                        canSpeakInput()
-                    ))
+                    if (destinationChangeActive) {
+                        val instruction = if (canSpeakInput()) {
+                            "想走这条路吗？可以说“走吧”，也可以说“继续原路线”。"
+                        } else {
+                            "想走这条路，就点“改用新路线”。想接着走原路，就点“取消修改”。"
+                        }
+                        prompt("改去${place.name}，步行 $dist，大约 $min 分钟。$instruction")
+                    } else {
+                        prompt(SpeechText.confirmationPrompt(
+                            place.name,
+                            dist,
+                            min,
+                            canSpeakInput()
+                        ))
+                    }
                 }
             }
         }
     }
 
     private fun accept() {
+        if (destinationChangeActive) {
+            acceptDestinationChange()
+            return
+        }
         val place = pendingPlace
         val here = lastBd
         if (place == null || here == null) {
@@ -821,7 +1061,7 @@ class GuideSession(
         publish()
         io.stopListen()
         io.route(here, place.point) { outcome ->
-            if (token != requestToken) return@route
+            if (token != requestToken || phase != Phase.ROUTING) return@route
             when (outcome) {
                 is RouteOutcome.Ok -> enterWalk(place, outcome.route)
                 RouteOutcome.Offline -> onNetwork(false)
@@ -1036,6 +1276,8 @@ class GuideSession(
         memory.setUnfinished(null)
         route = null
         tracker = null
+        destinationChangeActive = false
+        destinationChangeBackup = null
         routePaused = false
         routeState = RouteState.ACTIVE
         phase = Phase.TAIL
@@ -1050,6 +1292,8 @@ class GuideSession(
         memory.setUnfinished(null)
         route = null
         tracker = null
+        destinationChangeActive = false
+        destinationChangeBackup = null
         routePaused = false
         routeState = RouteState.ACTIVE
         phase = Phase.TAIL
@@ -1061,6 +1305,11 @@ class GuideSession(
     }
 
     private fun backFromEnd() {
+        if (destinationChangeActive) {
+            phase = destinationEntryPhase()
+            prompt("那继续改目的地。请说新地点，或者点取消修改继续原路线")
+            return
+        }
         phase = if (route != null) Phase.WALKING else Phase.FREE
         prompt(
             when {
@@ -1074,6 +1323,7 @@ class GuideSession(
 
     /** 给导航画面用，不改路线状态。 */
     fun look(): NavLook? {
+        if (phase != Phase.WALKING || routeState != RouteState.ACTIVE) return null
         val here = lastBd ?: return null
         val place = dest ?: return null
         val t = tracker ?: return null
@@ -1108,9 +1358,13 @@ class GuideSession(
     private fun miss(text: String) {
         misses++
         if (misses >= 3) {
-            enterFree("$text。先用自由探索模式走，${visionTail()}")
+            if (destinationChangeActive) {
+                cancelDestinationChange("$text。这次修改已取消，继续原路线")
+            } else {
+                enterFree("$text。先用自由探索模式走，${visionTail()}")
+            }
         } else {
-            phase = Phase.ASK_DEST
+            phase = destinationEntryPhase()
             prompt(text)
         }
     }
@@ -1194,7 +1448,22 @@ class GuideSession(
     private fun publish() {
         val actions = when (phase) {
             Phase.ASK_RESUME -> "继续" to (if (canSpeakInput()) "重新说" else "换个地方")
-            Phase.CONFIRM -> "去这里" to "换一家"
+            Phase.CHANGE_DEST -> "取消修改" to "结束导航"
+            Phase.CHOOSE -> if (destinationChangeActive) {
+                "取消修改" to "结束导航"
+            } else {
+                null to null
+            }
+            Phase.ROUTING -> if (destinationChangeActive) {
+                "取消修改" to "结束导航"
+            } else {
+                null to null
+            }
+            Phase.CONFIRM -> if (destinationChangeActive) {
+                "改用新路线" to "取消修改"
+            } else {
+                "去这里" to "换一家"
+            }
             Phase.CONFIRM_END -> "确定结束" to "继续走"
             Phase.WALKING -> when (routeState) {
                 RouteState.ACTIVE -> null to null
@@ -1216,9 +1485,18 @@ class GuideSession(
                 primaryLabel = actions.first,
                 secondaryLabel = actions.second,
                 showChoice = phase == Phase.CHOOSE && candidates.size >= 2,
-                choiceA = candidates.getOrNull(0)?.let { "${it.name}，${shortAddr(it.address)}" },
-                choiceB = candidates.getOrNull(1)?.let { "${it.name}，${shortAddr(it.address)}" },
-                places = places
+                choiceA = candidates.getOrNull(0)?.let { choiceLabel(it) },
+                choiceB = candidates.getOrNull(1)?.let { choiceLabel(it) },
+                places = places,
+                changeDestinationLabel = if (
+                    phase == Phase.WALKING && routeState == RouteState.ACTIVE &&
+                    !destinationChangeActive
+                ) {
+                    "改目的地"
+                } else {
+                    null
+                },
+                changeDestinationActive = destinationChangeActive
             )
         )
     }
@@ -1235,11 +1513,18 @@ class GuideSession(
     private fun retryInstruction(): String =
         if (canSpeakInput()) "说继续重试" else "点重试路线"
 
+    private fun destinationChangeNetworkHint(): String = when (phase) {
+        Phase.CONFIRM -> "可以确认已算好的新路线，或点取消修改继续原路线"
+        Phase.CHOOSE -> "可以选择候选地点，或点取消修改继续原路线"
+        else -> "可以重新提交新地点，或点取消修改继续原路线"
+    }
+
     private fun routeFailText(reason: String): String {
         return if (reason.isBlank()) "这条路步行走不到" else "这条路步行走不到，$reason"
     }
 
-    private fun shortAddr(address: String): String {
-        return if (address.length <= 18) address else address.take(18)
+    private fun choiceLabel(place: Place): String {
+        val address = place.address.trim().take(18).trimEnd('，', ',', ' ')
+        return if (address.isBlank()) place.name else "${place.name}，$address"
     }
 }

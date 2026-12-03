@@ -28,6 +28,8 @@ object Heard {
         val s = normalize(raw)
         return when {
             s.contains("结束导航") || s == "结束" -> Command.END
+            (s.contains("目的地") && (s.contains("改") || s.contains("换"))) ||
+                s.contains("换个地方") || s == "改地方" -> Command.CHANGE_DEST
             s.contains("停一下") || s == "停下" || s == "暂停" -> Command.PAUSE
             s.contains("继续走") || s == "继续" -> Command.RESUME
             s.contains("重复") -> Command.REPEAT
@@ -35,6 +37,15 @@ object Heard {
             s == "确定" || s == "确定结束" -> Command.OK
             else -> null
         }
+    }
+
+    fun isCancelDestinationChange(raw: String): Boolean {
+        val s = normalize(raw)
+        if (s.contains("取消导航") || s.contains("结束导航")) return false
+        return s.contains("取消") || s.contains("算了") || s.contains("不去了") ||
+            s.contains("不改了") ||
+            s.contains("不想改") || s.contains("还是算了") ||
+            s.contains("保留原路线") || s.contains("继续原路线")
     }
 
     fun choice(raw: String): Int? {
@@ -172,7 +183,8 @@ object Heard {
         "能不能带我去", "可不可以带我去", "可以带我去", "能带我去", "能否带我去",
         "麻烦带我去", "请带我去", "帮我导航到", "导航到", "导航去",
         "能不能去", "可不可以去", "可以去", "能去", "能否去", "麻烦去", "请去",
-        "带我去", "带我回", "领我去", "送我去", "送我回", "我想去", "我想回",
+        "改目的地去", "改目的地到", "换目的地去", "换目的地到",
+        "改去", "换去", "带我去", "带我回", "领我去", "送我去", "送我回", "我想去", "我想回",
         "我要去", "我要回", "我想找", "我要找", "想去", "要去", "去往", "前往"
     )
     private val REQUEST_TAILS = listOf(
@@ -225,7 +237,7 @@ object Heard {
 
 enum class Confirm { YES, NO, SWITCH, CANCEL, UNCLEAR }
 
-enum class Command { PAUSE, RESUME, REPEAT, HOW_FAR, END, OK }
+enum class Command { CHANGE_DEST, PAUSE, RESUME, REPEAT, HOW_FAR, END, OK }
 
 sealed class Dest {
     data object Empty : Dest()

@@ -16,3 +16,5 @@ captures/
 # 团队测试版使用经摘要核对的模型，其他实验权重留在本地。
 app/src/main/assets/*.tflite
 !app/src/main/assets/yolo11n.tflite
+
+__pycache__/

@@ -13,7 +13,7 @@ import java.net.UnknownHostException
  * 百度步行路线。v0.2 的绕路偏好（有人行道、避开没灯的大路和施工）接口没有开关，
  * 这里用百度默认步行路线，它本身走步行路网。
  */
-class BaiduMapClient(private val ak: String) {
+class BaiduMapClient(private val ak: String) : MapClient {
 
     /**
      * 解析过程的脱敏记录（P0-1）：只留长度、类型和去掉数字的前 24 个字，
@@ -21,7 +21,7 @@ class BaiduMapClient(private val ak: String) {
      */
     internal val parseTrace = ArrayList<String>()
 
-    fun search(query: String, near: LatLng): SearchOutcome {
+    override fun search(query: String, near: LatLng): SearchOutcome {
         if (ak.isBlank()) return SearchOutcome.Failed("这台设备还没开通地图服务，暂时查不了地点。")
         return try {
             val city = cityOf(near)
@@ -36,7 +36,7 @@ class BaiduMapClient(private val ak: String) {
         }
     }
 
-    fun route(from: LatLng, to: LatLng): RouteOutcome {
+    override fun route(from: LatLng, to: LatLng): RouteOutcome {
         if (ak.isBlank()) return RouteOutcome.Failed("这台设备还没开通地图服务，暂时无法规划路线。")
         return try {
             val url = "https://api.map.baidu.com/direction/v2/walking?origin=${from.lat},${from.lng}" +
@@ -113,7 +113,7 @@ class BaiduMapClient(private val ak: String) {
         return places
     }
 
-    fun cityName(near: LatLng): String {
+    override fun cityName(near: LatLng): String {
         return try {
             cityOf(near).orEmpty()
         } catch (e: Exception) {

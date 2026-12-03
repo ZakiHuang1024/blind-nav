@@ -29,7 +29,7 @@ import nav.blind.service.ProtectionState
 import java.util.concurrent.Executors
 
 /**
- * 把语音、定位、百度路线和决策播报接到 [GuideSession]。
+ * 把语音、定位、路线服务和决策播报接到 [GuideSession]。
  * 会话回调都回到主线程。
  */
 class NavGuide(
@@ -38,7 +38,12 @@ class NavGuide(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
-    private val client = BaiduMapClient(BuildConfig.BAIDU_MAP_AK)
+    private val client: MapClient = MapClientFactory.create(
+        openGeocoderUrl = BuildConfig.OPEN_GEOCODER_URL,
+        openRouterUrl = BuildConfig.OPEN_ROUTER_URL,
+        baiduAk = BuildConfig.BAIDU_MAP_AK,
+        debug = BuildConfig.DEBUG
+    )
     private val places = LlmPlaceClient.create(
         BuildConfig.LLM_PROVIDER,
         BuildConfig.LLM_API_KEY,
@@ -98,6 +103,14 @@ class NavGuide(
 
     fun submitDestination(raw: String) {
         if (running) session.submitDestination(raw)
+    }
+
+    fun changeDestination() {
+        if (running) session.changeDestination()
+    }
+
+    fun cancelDestinationChange() {
+        if (running) session.cancelDestinationChange()
     }
 
     fun primaryAction() {
@@ -325,7 +338,14 @@ class NavGuide(
         }
 
         override fun onUi(state: GuideUi) {
-            main.post { if (running) onUiListener?.invoke(state) }
+            // 确认或取消改道时也更新在途画面，静止的用户可能不会收到下一条定位。
+            val currentLook = session.look()
+            main.post {
+                if (running) {
+                    onUiListener?.invoke(state)
+                    onLook?.invoke(currentLook)
+                }
+            }
         }
 
         override fun onNavStarted() {

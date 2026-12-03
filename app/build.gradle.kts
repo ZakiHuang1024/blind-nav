@@ -54,12 +54,22 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField("String", "OPEN_GEOCODER_URL", "\"${localValue("open.geocoder.url")}\"")
+            buildConfigField("String", "OPEN_ROUTER_URL", "\"${localValue("open.router.url")}\"")
+            buildConfigField("String", "OPEN_TTS_URL", "\"${localValue("open.tts.url")}\"")
+            buildConfigField("String", "OPEN_TTS_VOICE", "\"${localValue("open.tts.voice")}\"")
+            buildConfigField("String", "OPEN_TTS_MODEL", "\"${localValue("open.tts.model")}\"")
             applicationIdSuffix = ".preview"
             versionNameSuffix = "-preview"
             resValue("string", "preview_app_name", "视障辅助·测试版")
             manifestPlaceholders["launcherLabel"] = "@string/preview_app_name"
         }
         release {
+            buildConfigField("String", "OPEN_GEOCODER_URL", "\"\"")
+            buildConfigField("String", "OPEN_ROUTER_URL", "\"\"")
+            buildConfigField("String", "OPEN_TTS_URL", "\"\"")
+            buildConfigField("String", "OPEN_TTS_VOICE", "\"\"")
+            buildConfigField("String", "OPEN_TTS_MODEL", "\"\"")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

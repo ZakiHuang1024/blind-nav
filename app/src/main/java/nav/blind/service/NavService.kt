@@ -29,8 +29,10 @@ import nav.blind.audio.AndroidAudioFocus
 import nav.blind.audio.AndroidTtsSink
 import nav.blind.audio.AudioBus
 import nav.blind.audio.CloudTtsSink
+import nav.blind.audio.OpenAiCompatibleTtsSink
 import nav.blind.audio.SpeechPriority
 import nav.blind.audio.SpeechRequest
+import nav.blind.audio.SpeechSink
 import nav.blind.decision.Announcement
 import nav.blind.decision.DecisionEngine
 import nav.blind.decision.Detection
@@ -212,11 +214,26 @@ class NavService : Service() {
         )
     }
 
-    /**
-     * Key 或音色没配就返回 null，AudioBus 自动全走本地。
-     * 三个字段都来自 local.properties（经 BuildConfig 注入），不进 git。
-     */
-    private fun buildCloudTts(): CloudTtsSink? {
+    /** 优先使用显式配置的 OpenAI 兼容端点，否则保留原有火山协议。 */
+    private fun buildCloudTts(): SpeechSink? {
+        val openUrl = BuildConfig.OPEN_TTS_URL.trim()
+        if (openUrl.isNotEmpty()) {
+            val model = BuildConfig.OPEN_TTS_MODEL.trim()
+            val voice = BuildConfig.OPEN_TTS_VOICE.trim()
+            if (model.isBlank() || voice.isBlank()) {
+                Log.w(TAG, "open tts off: model or voice empty")
+                return null
+            }
+            Log.i(TAG, "cloud tts: openai-compatible model=$model")
+            return OpenAiCompatibleTtsSink(
+                endpoint = openUrl,
+                // 商业语音 Key 只属于原火山通道，禁止复用于开放 TTS 服务。
+                apiKey = "",
+                model = model,
+                voice = voice
+            )
+        }
+
         val key = BuildConfig.SPEECH_API_KEY
         val voice = BuildConfig.SPEECH_TTS_VOICE
         if (key.isBlank() || voice.isBlank()) {

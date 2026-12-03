@@ -161,4 +161,28 @@ class RouteTrackerTest {
         tracker.onFix(far, 60_000, 3f, TravelMode.WALK, false)
         assertTrue(RouteCue.Arrived in tracker.onFix(end, 120_000, 3f, TravelMode.WALK, false))
     }
+
+    @Test
+    fun junctionWithoutCrosswalkEvidence_doesNotEmitCrossingCue() {
+        val junction = RouteStep(
+            instruction = "经过路口后继续直行",
+            distanceM = 40,
+            start = start,
+            end = north(40.0),
+            path = listOf(start, north(40.0)),
+            crossingKind = CrossingKind.JUNCTION
+        )
+        val tracker = RouteTracker(
+            WalkingRoute(40, 35, listOf(junction), north(40.0))
+        )
+
+        val cues = tracker.onFix(start, 1_000, 4f, TravelMode.WALK, true)
+
+        assertFalse(cues.any {
+            it is RouteCue.Approach ||
+                it is RouteCue.AtCrosswalk ||
+                it is RouteCue.CrossWithoutLight ||
+                it is RouteCue.Crossed
+        })
+    }
 }

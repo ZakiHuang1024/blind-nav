@@ -15,6 +15,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
+import android.net.Uri
 import android.os.IBinder
 import android.util.Log
 import android.view.View
@@ -25,6 +26,7 @@ import androidx.core.widget.doAfterTextChanged
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -70,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private var navService: NavService? = null
     private var bound = false
     private var navigating = false
+    private var changingDestination = false
 
     private var cameraProvider: ProcessCameraProvider? = null
     private val analysisExecutor = Executors.newSingleThreadExecutor()
@@ -95,7 +98,9 @@ class MainActivity : AppCompatActivity() {
      */
     private val backCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
-            if (navigating) {
+            if (changingDestination) {
+                navGuide.cancelDestinationChange()
+            } else if (navigating) {
                 endNavigation()
             } else {
                 isEnabled = false
@@ -158,7 +163,9 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, backCallback)
 
         binding.btnToggle.setOnClickListener {
-            if (navigating) {
+            if (changingDestination) {
+                navGuide.cancelDestinationChange()
+            } else if (navigating) {
                 endNavigation()
             } else {
                 beginFromHome()
@@ -187,6 +194,20 @@ class MainActivity : AppCompatActivity() {
             binding.btnMic.contentDescription = getString(if (hasText) R.string.submit_destination else R.string.mic_dest)
         }
         binding.btnEnd.setOnClickListener { endNavigation() }
+        binding.btnChangeDestination.setOnClickListener { navGuide.changeDestination() }
+        if (BuildConfig.OPEN_GEOCODER_URL.isNotBlank() && BuildConfig.OPEN_ROUTER_URL.isNotBlank()) {
+            listOf(binding.homeMapCredit, binding.navMapCredit).forEach { credit ->
+                credit.visibility = View.VISIBLE
+                credit.setOnClickListener {
+                    val url = Uri.parse("https://www.openstreetmap.org/copyright")
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, url))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        Toast.makeText(this, url.toString(), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
         binding.btnPrimary.setOnClickListener { if (::navGuide.isInitialized) navGuide.primaryAction() }
         binding.btnSecondary.setOnClickListener { if (::navGuide.isInitialized) navGuide.secondaryAction() }
         binding.btnChoiceA.setOnClickListener { if (::navGuide.isInitialized) navGuide.chooseIndex(1) }
@@ -358,7 +379,7 @@ class MainActivity : AppCompatActivity() {
         if (isDestroyed || !navigating) return
         binding.destInput.text?.clear()
         showNavStage(true)
-        if (granted(Manifest.permission.CAMERA)) startCamera()
+        if (cameraProvider == null && granted(Manifest.permission.CAMERA)) startCamera()
     }
 
     private fun stopFromGuide() {
@@ -424,6 +445,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopNavigation() {
         userWantsNav = false
+        changingDestination = false
         navigating = false
         guideStarted = false
         showNavStage(false)
@@ -501,6 +523,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderUi(ui: GuideUi) {
+        binding.btnChangeDestination.visibility = if (ui.changeDestinationLabel == null) View.GONE else View.VISIBLE
+        if (changingDestination != ui.changeDestinationActive) {
+            changingDestination = ui.changeDestinationActive
+            showNavStage(!changingDestination)
+            if (changingDestination) {
+                binding.destInput.text?.clear()
+                binding.btnToggle.setText(R.string.keep_original_route)
+                binding.btnToggle.contentDescription = getString(R.string.keep_original_route)
+            } else {
+                dismissDestinationKeyboard()
+                setNavButton(navigating)
+            }
+        }
         binding.headline.text = ui.headline
         binding.headline.contentDescription = ui.headline
         binding.destRow.visibility = if (ui.showDestination) View.VISIBLE else View.GONE
@@ -621,6 +656,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLook(next: NavLook?) {
         look = next
+        val visibility = if (next == null) View.INVISIBLE else View.VISIBLE
+        binding.statusCapsule.visibility = visibility
+        binding.directionDisc.visibility = visibility
+        if (next == null) {
+            binding.instructionCapsule.visibility = View.GONE
+            pulsedStep = -1
+            return
+        }
         renderDisc()
     }
 

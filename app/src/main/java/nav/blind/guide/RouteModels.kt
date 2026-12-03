@@ -12,6 +12,7 @@ data class LatLng(val lat: Double, val lng: Double)
 data class Place(
     val name: String,
     val address: String,
+    /** 应用内部统一使用 BD09，和定位转换及 RouteTracker 保持一致。 */
     val point: LatLng
 )
 
@@ -109,7 +110,7 @@ object CrossingClassifier {
 
     // 明确是过街的证据
     private val crosswalkWords = listOf(
-        "斑马线", "人行横道", "人行道横穿", "过马路", "穿过马路", "横穿",
+        "斑马线", "人行横道", "人行道横穿", "过马路", "穿过马路", "穿过街道", "横穿",
         "过街", "人行天桥", "地下通道", "走天桥", "走地下"
     )
 

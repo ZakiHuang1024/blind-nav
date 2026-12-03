@@ -217,6 +217,13 @@
                         android:src="@drawable/ic_mic" />
                 </LinearLayout>
 
+                <TextView
+                    android:id="@+id/homeMapCredit"
+                    style="@style/Text.BlindNav.MapCredit"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/osm_credit" />
+
                 <HorizontalScrollView
                     android:id="@+id/placeScroll"
                     android:layout_width="match_parent"
@@ -480,6 +487,23 @@
                 android:textSize="20sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/navMapCredit"
+                style="@style/Text.BlindNav.MapCredit"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_capsule"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:text="@string/osm_credit" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnChangeDestination"
+                style="@style/Widget.BlindNav.Navigation"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/change_destination" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnEnd"

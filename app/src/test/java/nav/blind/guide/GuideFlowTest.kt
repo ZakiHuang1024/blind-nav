@@ -57,6 +57,16 @@ class GuideFlowTest {
     }
 
     @Test
+    fun destinationChangeCommand_supportsSpeech_andCancelHint() {
+        assertEquals(Command.CHANGE_DEST, Heard.commandOf("改目的地"))
+        assertEquals(Command.CHANGE_DEST, Heard.commandOf("换个地方"))
+        assertTrue(Heard.isCancelDestinationChange("取消修改"))
+        assertTrue(Heard.isCancelDestinationChange("继续原路线"))
+        assertTrue(Heard.isCancelDestinationChange("算了，不去了"))
+        assertFalse(Heard.isCancelDestinationChange("结束导航"))
+    }
+
+    @Test
     fun modelReply_keepsAPlace_andDoesNotInventOne() {
         val station = PlaceReply.parse("""{"kind":"query","name":"地铁站","nearest":true}""") as Dest.Query
         assertEquals("地铁站", station.text)
@@ -239,6 +249,183 @@ class GuideFlowTest {
         session.onHeard("对")
         assertTrue(io.said.last().contains("全程"))
         assertTrue(io.said.last().contains("左转"))
+    }
+
+    @Test
+    fun changeDestinationFromWalking_pausesOldRoute_andActivatesOnlyAfterConfirmation() {
+        val io = FakeIo()
+        val memory = MapMemory()
+        val session = walking(io, memory)
+        assertEquals(1, io.navStartedCalls)
+        assertEquals("改目的地", io.uiStates.last().changeDestinationLabel)
+        val oldLook = session.look()!!
+
+        session.changeDestination()
+        assertTrue(io.uiStates.last().changeDestinationActive)
+        assertTrue(io.uiStates.last().showDestination)
+        assertEquals("取消修改", io.uiStates.last().primaryLabel)
+        assertEquals(null, io.uiStates.last().changeDestinationLabel)
+        assertEquals(null, session.look())
+
+        val beforeLocations = io.said.size
+        session.onBd(LatLng(39.902, 116.402), 8f)
+        session.onBd(LatLng(39.903, 116.403), 8f)
+        assertEquals(beforeLocations, io.said.size)
+        assertEquals(null, session.look())
+
+        io.places = listOf(Place("肯德基", "中山路 9 号", LatLng(39.93, 116.43)))
+        var plannedFrom: LatLng? = null
+        val routes = ArrayList<(RouteOutcome) -> Unit>()
+        io.routeResponder = { from, _, done ->
+            plannedFrom = from
+            routes += done
+        }
+        session.submitDestination("能带我去肯德基吗")
+
+        assertEquals(LatLng(39.903, 116.403), plannedFrom)
+        assertEquals(1, routes.size)
+        assertEquals("取消修改", io.uiStates.last().primaryLabel)
+        assertEquals(null, session.look())
+
+        routes[0](RouteOutcome.Ok(routeFrom(plannedFrom!!, "右转")))
+        assertTrue(io.said.last().contains("改去肯德基"))
+        assertEquals("改用新路线", io.uiStates.last().primaryLabel)
+        assertEquals("取消修改", io.uiStates.last().secondaryLabel)
+        assertEquals("沃尔玛", memory.unfinishedName())
+        val beforeConfirmLocation = io.said.size
+        session.onBd(LatLng(39.903, 116.403), 8f)
+        assertEquals(beforeConfirmLocation, io.said.size)
+        assertEquals(null, session.look())
+        session.onHeard("对")
+
+        assertFalse(io.uiStates.last().changeDestinationActive)
+        assertEquals("改目的地", io.uiStates.last().changeDestinationLabel)
+        assertTrue(session.look()!!.line.contains("右转"))
+        assertTrue(io.said.last().contains("已改去肯德基"))
+        assertEquals("肯德基", memory.unfinishedName())
+        assertTrue(oldLook.place == "沃尔玛")
+        assertEquals(1, io.navStartedCalls)
+    }
+
+    @Test
+    fun spokenDestinationChange_cancelRestoresOldRouteAndProgress() {
+        val io = FakeIo()
+        val memory = MapMemory()
+        val session = walking(io, memory)
+        val before = session.look()!!
+
+        session.onHeard("改目的地")
+        assertTrue(io.uiStates.last().changeDestinationActive)
+        assertTrue(io.said.last().contains("先暂停这条路线"))
+        assertEquals(null, session.look())
+
+        session.cancelDestinationChange()
+        assertFalse(io.uiStates.last().changeDestinationActive)
+        assertEquals(before, session.look())
+        assertTrue(io.said.last().contains("已取消修改"))
+        assertEquals("改目的地", io.uiStates.last().changeDestinationLabel)
+        assertEquals("沃尔玛", memory.unfinishedName())
+        assertEquals(1, io.navStartedCalls)
+    }
+
+    @Test
+    fun destinationChangeCancel_restoresWaitingAtCrossingState() {
+        val io = FakeIo()
+        io.crossing = true
+        val session = walking(io)
+        session.onBd(LatLng(39.9, 116.4), 8f)
+        assertEquals(TravelMode.WAIT, session.travelMode)
+
+        session.changeDestination()
+        session.cancelDestinationChange()
+
+        assertEquals(TravelMode.WAIT, session.travelMode)
+        assertFalse(io.uiStates.last().changeDestinationActive)
+        assertTrue(session.look() != null)
+    }
+
+    @Test
+    fun acceptingChangedRouteAfterMoving_replansFromCurrentLocation_first() {
+        val io = FakeIo()
+        io.places = listOf(Place("肯德基", "中山路 9 号", LatLng(39.93, 116.43)))
+        val session = walking(io)
+        val routes = ArrayList<(RouteOutcome) -> Unit>()
+        io.routeResponder = { _, _, done -> routes += done }
+
+        session.changeDestination()
+        session.submitDestination("改去肯德基")
+        routes[0](RouteOutcome.Ok(routeFrom(LatLng(39.9, 116.4), "右转")))
+        assertTrue(io.uiStates.last().changeDestinationActive)
+
+        val moved = LatLng(39.902, 116.402)
+        session.onBd(moved, 8f)
+        session.onHeard("对")
+        assertEquals(2, routes.size)
+        assertTrue(io.uiStates.last().changeDestinationActive)
+        assertEquals(null, session.look())
+
+        routes[1](RouteOutcome.Ok(routeFrom(moved, "右转")))
+        assertTrue(io.uiStates.last().changeDestinationActive)
+        session.onHeard("走吧")
+        assertFalse(io.uiStates.last().changeDestinationActive)
+        assertTrue(session.look()!!.line.contains("右转"))
+    }
+
+    @Test
+    fun destinationChange_ignoresLateSearchResponseFromSupersededRequest() {
+        val io = FakeIo()
+        val session = walking(io)
+        val searches = ArrayList<(SearchOutcome) -> Unit>()
+        val routes = ArrayList<(RouteOutcome) -> Unit>()
+        io.searchResponder = { _, _, done -> searches += done }
+        io.routeResponder = { from, _, done ->
+            routes += done
+            assertTrue(Geo.meters(from, LatLng(39.904, 116.404)) < 2.0)
+        }
+
+        session.changeDestination()
+        session.onBd(LatLng(39.904, 116.404), 8f)
+        session.submitDestination("去肯德基")
+        session.submitDestination("去麦当劳")
+        assertEquals(2, searches.size)
+
+        searches[0](SearchOutcome.Found(
+            listOf(Place("肯德基旧响应", "旧地址", LatLng(39.93, 116.43)))
+        ))
+        assertEquals(0, routes.size)
+        searches[1](SearchOutcome.Found(
+            listOf(Place("麦当劳", "新地址", LatLng(39.94, 116.44)))
+        ))
+        assertEquals(1, routes.size)
+
+        routes[0](RouteOutcome.Ok(routeFrom(LatLng(39.904, 116.404), "右转")))
+        assertTrue(io.said.last().contains("改去麦当劳"))
+        assertFalse(io.said.last().contains("肯德基旧响应"))
+    }
+
+    @Test
+    fun typedDestinationDuringWalking_entersChangeModeAutomatically() {
+        val io = FakeIo()
+        val session = walking(io)
+
+        session.submitDestination("我想去肯德基")
+
+        assertTrue(io.uiStates.last().changeDestinationActive)
+        assertTrue(io.uiStates.any { it.headline == "正在理解要去的地方" })
+        assertTrue(io.uiStates.any { it.headline == "正在查找…" })
+    }
+
+    @Test
+    fun spokenDestinationChangeWithNewPlace_entersFlow() {
+        val io = FakeIo()
+        io.places = listOf(Place("肯德基", "中山路 9 号", LatLng(39.93, 116.43)))
+        val session = walking(io)
+
+        session.onHeard("改去肯德基")
+
+        assertTrue(io.uiStates.last().changeDestinationActive)
+        assertTrue(io.said.last().contains("改去肯德基"))
+        assertEquals("改用新路线", io.uiStates.last().primaryLabel)
     }
 
     @Test
@@ -716,8 +903,8 @@ class GuideFlowTest {
         assertEquals(firstCount, io.said.size)
     }
 
-    private fun walking(io: FakeIo): GuideSession {
-        val session = GuideSession(io, MapMemory())
+    private fun walking(io: FakeIo, memory: GuideMemory = MapMemory()): GuideSession {
+        val session = GuideSession(io, memory)
         session.start(null, true, true)
         session.onBd(LatLng(39.9, 116.4), 8f)
         session.onHeard("沃尔玛")
@@ -756,6 +943,7 @@ private class MapMemory : GuideMemory {
     override fun putFavorite(alias: String, place: Place) { favorites[alias] = place }
     override fun getUnfinished(): Place? = trip
     override fun setUnfinished(place: Place?) { trip = place }
+    fun unfinishedName(): String? = trip?.name
 }
 
 private class FakeIo : GuideIo {
@@ -774,6 +962,7 @@ private class FakeIo : GuideIo {
     var routeResponder: ((LatLng, LatLng, (RouteOutcome) -> Unit) -> Unit)? = null
     val uiStates = ArrayList<GuideUi>()
     var listenCalls = 0
+    var navStartedCalls = 0
     var stopListenCalls = 0
     val events = ArrayList<String>()
 
@@ -833,6 +1022,10 @@ private class FakeIo : GuideIo {
 
     override fun onUi(state: GuideUi) {
         uiStates += state
+    }
+
+    override fun onNavStarted() {
+        navStartedCalls++
     }
 
     override fun schedule(delayMs: Long, block: () -> Unit) = Unit

@@ -1,0 +1,14 @@
+<resources>
+    <string name="osm_credit">地图数据 © OpenStreetMap 贡献者</string>
+    <string name="change_destination">改目的地</string>
+    <string name="keep_original_route">保留原路线</string>
+    <style name="Text.BlindNav.MapCredit" parent="Text.BlindNav.Label">
+        <item name="android:gravity">center</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">@color/bn_text_primary</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:visibility">gone</item>
+    </style>
+</resources>

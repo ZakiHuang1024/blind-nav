@@ -9,7 +9,11 @@ data class GuideUi(
     val showChoice: Boolean,
     val choiceA: String?,
     val choiceB: String?,
-    val places: List<String>
+    val places: List<String>,
+    // 导航中显示改目的地入口；进入修改流程后为空。
+    val changeDestinationLabel: String? = null,
+    // 输入、查找、候选和新路线确认期间均为 true，取消或启用新路线后为 false。
+    val changeDestinationActive: Boolean = false
 )
 
 /** 导航画面上跟语音同一套事实的只读快照。 */

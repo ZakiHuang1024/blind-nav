@@ -94,7 +94,7 @@ class RouteTracker(private val route: WalkingRoute) {
         val distEnd = Geo.meters(here, step.end)
         val distStart = Geo.meters(here, step.start)
 
-        val isCrossing = step.crossingKind != CrossingKind.NONE
+        val isCrossing = step.crossingKind == CrossingKind.CROSSWALK
         val farSide = max(4.0, len * 0.4)
         val atFarSide = distEnd <= farSide && distStart >= len * 0.6 &&
             distStart > distEnd && accuracyM <= min(ARRIVAL_M, len)
